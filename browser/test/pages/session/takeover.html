@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Join · Acme Notes</title>
+<style>
+  /* Big targets at fixed places, so that a click in the view lands on them whatever the height of Chrome's toolbar. */
+  body { margin: 0; font: 16px sans-serif; }
+  #nickname { position: absolute; left: 40px; top: 100px; width: 1000px; height: 300px; font-size: 48px; }
+  #join { position: absolute; left: 40px; top: 450px; width: 1000px; height: 250px; font-size: 48px; }
+  #email { position: absolute; left: 40px; top: 30px; width: 600px; }
+</style>
+</head>
+<body>
+<form action="/api/session/takeover" method="post">
+  <label>Email <input id="email" type="email" name="email" aria-label="Email"></label>
+  <label>Nickname <input id="nickname" name="nickname" aria-label="Nickname" required></label>
+  <button id="join" type="submit">Join</button>
+</form>
+<div id="plan-field" hidden>
+  <span id="plan-label">Plan</span>
+  <span id="plan" role="combobox" aria-labelledby="plan-label" aria-expanded="false" aria-controls="plans" tabindex="0">Choose a plan</span>
+  <div role="listbox" id="plans" hidden><div role="option" id="pro">Pro</div></div>
+</div>
+<script>
+  // With ?combobox, the page asks for a plan from a list it builds from divs, in the nickname's place, whose option opens
+  // over the Join button.
+  if (location.search.includes('combobox')) {
+    document.getElementById('nickname').remove();
+    const field = document.getElementById('plan-field');
+    field.hidden = false;
+    const plan = document.getElementById('plan');
+    const plans = document.getElementById('plans');
+    plan.style.cssText = 'position: absolute; left: 40px; top: 100px; width: 1000px; height: 300px; font-size: 48px; border: 1px solid #888; display: block;';
+    plans.style.cssText = 'position: absolute; left: 40px; top: 450px; width: 1000px; height: 250px; font-size: 48px; background: #fff; border: 1px solid #888; z-index: 1;';
+    // The option fills its list, so that a click anywhere on the list chooses it.
+    document.getElementById('pro').style.cssText = 'height: 240px; cursor: pointer;';
+    plan.addEventListener('click', () => (plans.hidden = false));
+    document.getElementById('pro').addEventListener('click', () => {
+      plan.textContent = 'Pro';
+      plans.hidden = true;
+    });
+  }
+  // With ?first, the page is a first step: Join loads the form again as a page of its own, with nothing filled.
+  if (location.search.includes('first')) {
+    const form = document.querySelector('form');
+    form.method = 'get';
+    form.action = '/session/takeover';
+    document.getElementById('nickname').remove();
+  }
+  // With ?password, the nickname is a password, which the page carelessly echoes into its text.
+  if (location.search.includes('password')) {
+    const field = document.getElementById('nickname');
+    field.type = 'password';
+    field.name = 'password';
+    field.setAttribute('aria-label', 'Password');
+    const echo = document.createElement('p');
+    echo.id = 'echo';
+    echo.style.cssText = 'position: absolute; left: 40px; top: 720px;';
+    document.body.append(echo);
+    field.addEventListener('input', () => (echo.textContent = `You typed ${field.value}`));
+  }
+  // With ?script, the page changes the email itself once the person types their nickname, as a careless script might.
+  if (location.search.includes('script')) {
+    document.getElementById('nickname').addEventListener('input', () => {
+      setTimeout(() => (document.getElementById('email').value = 'someone@acme.test'), 300);
+    });
+  }
+</script>
+</body>
+</html>

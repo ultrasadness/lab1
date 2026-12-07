@@ -11,16 +11,20 @@ fill run may use through the bot, and plain code's page check, press and fills b
 and asks for the check, the fingerprint and the press. Since #58 it asks for `fill-code` and `open-link` to verify a
 Registration. Since #59 it asks for a screenshot for a Submit tap, and presses on the page whose fingerprint the person
 approved. Since #115 it adds a domain to an open session, once the person approves an amended Walkthrough naming a host
-off the session's domains.
+off the session's domains. #60 gives each session a display and a Chrome of its own, and the Takeover: the person drives
+the session from their phone through noVNC, a view of that session alone, while the service marks the fields they fill
+and sees the forms they submit.
 
 | Path | What it is |
 |---|---|
 | `src/api.ts` | The socket API's types: what the bot sends and gets back |
 | `src/client.ts` | The browser tests' client for the socket. The bot imports nothing from `browser/`, so its own side is `bot/src/browser.ts` |
-| `src/main.ts` | Starts Xvfb, one headed Chrome for Testing (refusing to start without its sandbox) and the socket |
+| `src/main.ts` | Starts Xvfb and one headed Chrome for Testing for the reads (refusing to start without its sandbox), websockify for the Takeover view, and the socket |
+| `src/displays.ts` | A session's own display: Xvfb, its VNC server on localhost, and the token of its view, minted and revoked |
+| `takeover/` | What the image adds to upstream noVNC 1.7.0: the settings a Takeover link opens with, and the script that says when its Takeover has ended |
 | `src/reader.ts` | `read(url)`: one page in a throwaway in-memory context |
 | `src/redirect.ts` | `redirect(url)`: where a URL points, from a HEAD that follows nothing |
-| `src/sessions.ts` | A Registration's sessions: their limit, drivers and closes, the fixed actions, and plain code's actions |
+| `src/sessions.ts` | A Registration's sessions: their limit, drivers and closes, the fixed actions, plain code's actions, and the Takeover's |
 | `src/page-check.ts` | The page check's rules, judged on the form the named button submits |
 | `src/snapshot.ts`, `src/redact.ts` | What a read or a session sees of a page, and the removal of each Secret filled into a session and of random-looking strings |
 | `src/cookie-banners.ts` | autoconsent in opt-out mode, before each snapshot |
@@ -28,8 +32,9 @@ off the session's domains.
 | `Dockerfile`, `compose.yaml`, `seccomp_profile.json` | The image, pinned by digest, and the container's hardening |
 | `chrome-policies.json` | Managed policies: no password saving, autofill, downloads or permission prompts in any context |
 
-The pins: the Node runtime and Playwright images' digests in `Dockerfile`, and exact versions of `playwright-core`
-(matching the Playwright image) and `@duckduckgo/autoconsent` in `package.json`, updated only through `ops/upgrade`.
+The pins: the Node runtime and Playwright images' digests in `Dockerfile`, the checksums of noVNC 1.7.0 and websockify
+0.13.0 and the version of Ubuntu's `x11vnc` there, and exact versions of `playwright-core` (matching the Playwright
+image) and `@duckduckgo/autoconsent` in `package.json`, updated only through `ops/upgrade`.
 The patched Node binary replaces the Playwright image's Node at `/usr/bin/node`, with `/usr/local/bin/node` pointing
 to it, so both absolute paths and PATH use it without changing Chromium. Until #72 brings `ops/upgrade`, deploy
 these pins through `ops/install --deploy` as `ops/README.md` describes.
@@ -50,7 +55,8 @@ HTTP with JSON bodies, on the socket at `$SOCKET_PATH`.
   and otherwise null. The errors are `/read`'s, and it takes at most 30 s. The bot sends it only for Product Hunt's
   redirect, after a read of that redirect stops at a bot check (#101).
 - `POST /session/open` with `{ "registration", "url", "domains" }`: a Registration's session, an in-memory context of
-  its own, opened at the Walkthrough's start URL, answering `{ "session" }`. At most 5 are open at once (429, `full`),
+  its own in a headed Chrome of its own, on a display of its own (1280×800 for the page, below Chrome's toolbar) with
+  a VNC server on localhost, opened at the Walkthrough's start URL, answering `{ "session" }`. At most 5 are open at once (429, `full`),
   one per Registration (409, `already-open`), and a start page that won't load opens none (502). A session closes on
   `POST /session/close`, when an action takes longer than 60 s, once a verification link is opened, or after 24 hours
   with no request on it (`SESSION_IDLE_LIMIT_MS`): the bot's own 24-hour rules close it first, so this close catches a
@@ -60,8 +66,22 @@ HTTP with JSON bodies, on the socket at `$SOCKET_PATH`.
   holds changes nothing, a session holds at most 10, and it needs no driver.
 - `POST /session/drive` with `{ "session", "driver" }`: who drives the session now, `none`, `fill-run`,
   `plain-code` or `person`. Each action's path names the driver it needs, and while the person drives in a Takeover
-  nothing else acts. Showing the fields the person fills as `[person]`, which the page check accepts, comes with
-  #60's Takeover.
+  nothing else acts.
+- `POST /session/takeover` with `{ "session" }`: the person takes the session over (#60). They drive it, and its view
+  gets a token, answering `{ "token" }`; asked again while the Takeover goes on, it answers the same one. The token
+  routes websockify to that session's display alone. While the person drives, each field they fill with real input
+  shows as `[person]` in snapshots, never with its value, and the page check accepts whatever it holds; a value a page's
+  own script changes is still the page's. A choice the person clicks in a list a page builds from divs counts for the
+  combobox that controls it. When the person stops driving, the value of each field they filled that is a password
+  field, or whose `autocomplete` is `one-time-code`, joins the session's Secrets, which each later snapshot removes by
+  exact value. The service also keeps the time of each form the person submits: a `submit` event on the top-level page,
+  or its POST.
+- `POST /session/takeover/end` with `{ "session" }`: takes in what the page reported of the person's hand, removes the
+  token, restarts the display's VNC server so that an open view drops, and leaves nobody driving, answering
+  `{ "submits", "submittedAt" }`: each form the person submitted in that Takeover, as the service saw it, oldest first
+  (the latest 20), its submit event and its POST within a second counting as one, and the last of them, or null. Asked
+  again, it answers the same. A session's close revokes its token
+  too, and a revoked token can't reconnect.
 - `POST /fill-run/…`: the fixed actions a fill run may use through the bot, each refused (`off-domain`) unless the
   top-level page is on one of the session's domains, the refusal naming the page's `host`. `snapshot` rejects cookie banners first. It shows a field only by
   what filled it (its Walkthrough key, `[password]` or `[code]`), never by its value, and removes each Secret filled
@@ -69,7 +89,8 @@ HTTP with JSON bodies, on the socket at `$SOCKET_PATH`.
   submit controls and links the other actions take, a form that shows only its button included. `fill` takes a Walkthrough key and the approved value the bot
   supplies; `fill-secret` a `password` or `code` the bot supplies by reference; `choose` an option's label, or
   `ticked` or `left unticked`, and clicks only elements whose role is combobox, option, checkbox, radio or switch;
-  `open` loads a link's URL rather than clicking it, only on the session's domains.
+  `open` loads a link's URL rather than clicking it, only on the session's domains. A field the person filled in a
+  Takeover shows as `[person]`.
 - `POST /plain-code/…`: plain code's own actions. `snapshot` is the same as a fill run's. `check` is the page check:
   given the named button, the approved signup host, the approved terms' URLs and the Signup identity's two
   addresses, it answers which rule failed on which field, and `off-host` names the page's `host`. It judges the page once it has held still for 1.5 s, or as
@@ -105,7 +126,12 @@ from `compose.yaml` with all its hardening. `test/compose.test.yaml` puts it on 
 beside a server of local test pages (`test/pages/`) that answers for every host the tests name. That server logs each
 form a session posts and each verification link it opens, which the tests read as what the Product received. The
 test compose file also shortens a session's 24 hours without a request to 15 s, and its 60-second action limit to
-20 s (`SESSION_ACTION_LIMIT_MS`), so the tests see both close a session. The whole run takes about 4 minutes.
+20 s (`SESSION_ACTION_LIMIT_MS`), so the tests see both close a session. The whole run takes about 6 minutes.
+
+The Takeover's tests (`test/takeover.test.ts`) take the person's side through the view's socket, as noVNC does through
+`tailscale serve`: `test/vnc.ts` opens a WebSocket to websockify with a token and speaks enough of RFB to read the
+display's size and name, and to click and type on it as the person does. The test page puts its field and button at
+fixed places, large enough that a click lands on them whatever the height of Chrome's toolbar.
 
 On CI's runner a page's timers can run about a second late, which no local run has shown: see "Plain code judges a
 page that has held still" in `CODING_STANDARDS.md` before a test asserts on a page script's reaction.
@@ -136,6 +162,11 @@ BROWSER_SOCKET_DIR=/run/lab1-browser BROWSER_SOCKET_GID=$(getent group assistant
 
 `ops/firewall` keeps its egress to the public internet: from its bridge, nothing private, link-local or on the host
 is reachable (`ops/README.md`).
+
+The Takeover view's socket, `takeover.sock`, sits beside `browser.sock` in the same directory, and publishes no port
+either: `ops/install` has `tailscale serve` pass the tailnet's HTTPS on the port `browser.takeoverUrl` names
+(`config/assistant.json`) to it, so the view is reachable from the tailnet alone, and its link always carries
+`https://`. The service writes no token to its log, and cuts any token-shaped string from websockify's lines.
 
 To try one read on the live service by hand, the person runs this on the VM, with `!` in an agent's session. The socket
 takes only the bot's group, so an agent's own shell can't reach it. `/redirect` takes the same body.

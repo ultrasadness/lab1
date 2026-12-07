@@ -1,7 +1,7 @@
 // A Registration's status message in the Product's post (#12): one silent message, edited in place as the Registration
 // moves, from queued through each page's filling, checking and pressing to submitted, verified and its outcome (#58).
 // It carries Stop until the final press, Correct while there is something to correct, and Start again once it is
-// abandoned.
+// abandoned. While the person holds a Takeover it carries neither Stop nor Correct (settled by the person on #60).
 import { Accent, actionRow, button, ButtonStyle, container, cut, escapeMarkdown, silentMessage, text, type Button, type MessagePayload } from '../discord/components.ts';
 import { shortTime } from '../pacific.ts';
 import { beforeFinalPress, handOffCause, type StoredRegistration, type Verification, type WaitsOn } from '../store.ts';
@@ -107,6 +107,14 @@ export function registrationStatus(input: StatusInput): MessagePayload {
     case 'at-wall':
       what = r.waitsOn ? waiting(r.waitsOn, r.page, input.needsYouChannelId).what : 'waiting for you';
       break;
+    case 'in-takeover':
+      what = `taken over by you, at ${escapeMarkdown(r.takeover?.from ?? 'a wait')}`;
+      lines.push(
+        r.takeover?.ending
+          ? `-# ${r.takeover.ending.how === 'continue' ? 'Continue' : 'I submitted'} was tapped, and is being carried out.`
+          : `You drive its browser from your phone. Its card in <#${input.needsYouChannelId}> ends the Takeover: Continue · no account made, or I submitted. Stop and Correct wait until then.`,
+      );
+      break;
     case 'awaiting-verification':
       what = `${submitted} · awaiting verification`;
       break;
@@ -120,13 +128,24 @@ export function registrationStatus(input: StatusInput): MessagePayload {
       what = `${submitted} · **${r.state}**`;
       break;
     case 'handed-off':
-      what = r.handOff ? `${submitted ? `${submitted} · ` : ''}**handed off** to you, at ${escapeMarkdown(r.handOff.from)}` : `${submitted} · **handed off** · no verification mail yet`;
+      what = r.handOff?.takeover
+        ? `**handed off** to you: your Takeover at ${escapeMarkdown(r.handOff.from)} ended with neither Continue nor I submitted, so it counts as submitted`
+        : r.handOff
+          ? `${submitted ? `${submitted} · ` : ''}**handed off** to you, at ${escapeMarkdown(r.handOff.from)}`
+          : `${submitted} · **handed off** · no verification mail yet`;
       break;
     case 'abandoned':
       what = `**abandoned** · ${escapeMarkdown(r.endNote ?? 'nothing submitted')}`;
       break;
   }
-  if (r.waitsOn && r.state !== 'abandoned') lines.push(...waiting(r.waitsOn, r.page, input.needsYouChannelId).lines);
+  if (r.waitsOn && r.state !== 'abandoned' && r.state !== 'in-takeover') lines.push(...waiting(r.waitsOn, r.page, input.needsYouChannelId).lines);
+  // I submitted anchors its verification on the form the browser service saw the person submit (#60).
+  const ended = r.takeover?.ended;
+  if (r.state === 'awaiting-verification' && ended?.how === 'submitted') {
+    if (ended.submittedAt) lines.push(`You submitted the form in your Takeover ${shortTime(new Date(ended.submittedAt))}, as the browser saw it.`);
+    // One taken over from the 10-second notice has the final press before it to measure the mail's window from.
+    else if (r.takeover!.fromState !== 'awaiting-verification') lines.push("The browser didn't see you submit a form in your Takeover, so its verification mail goes to you.");
+  }
   if (r.uncertain) lines.push(`It isn't known whether the last press went through: ${escapeMarkdown(cut(r.uncertain, 300))}. It counts as pressed, and is never pressed again.`);
   if (r.state === 'handed-off' && !r.handOff) {
     lines.push("No verification mail came within 24 hours of the final press. The account may exist, so it isn't abandoned: a mail that comes later moves it on by itself.");
@@ -155,7 +174,7 @@ export function registrationStatus(input: StatusInput): MessagePayload {
     lines.push('-# Stopping…');
   } else if (beforeFinalPress(r)) {
     buttons.push(stop, correct);
-  } else if (r.state !== 'handed-off') {
+  } else if (r.state !== 'handed-off' && r.state !== 'in-takeover') {
     buttons.push(correct);
   }
   return silentMessage([

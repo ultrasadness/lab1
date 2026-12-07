@@ -2,10 +2,15 @@
 // with one driver at a time. The path of each action names the driver it needs: the fixed actions a fill run may use,
 // through the bot, are under /fill-run/, and plain code's under /plain-code/. No action takes a URL, a key press or a
 // script from a model, and every field's value reaches a model only as the key or reference that filled it.
-import { createHash, randomUUID } from 'node:crypto';
-import type { Browser, BrowserContext, ElementHandle, Page } from 'playwright-core';
+// Each session's Chrome runs on a display of its own, with a VNC server of its own (displays.ts), so that a Takeover's
+// view shows that session alone (#60). While the person drives in a Takeover, the session marks each field they fill
+// as `[person]`, which the page check accepts, and keeps the time of each form they submit, which the end of the
+// Takeover answers.
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { Browser, BrowserContext, BrowserType, ElementHandle, Page } from 'playwright-core';
 import type { CheckRequest, Driver, Link, PageCheck, RefusalKind, SecretKind, SessionOutcome, Snapshot } from './api.ts';
 import { rejectCookies } from './cookie-banners.ts';
+import { SCREEN, startDisplay, type Display } from './displays.ts';
 import { judge } from './page-check.ts';
 import { CONTEXT_OPTIONS, loadPage, targetOf } from './reader.ts';
 import { redactAll, removeSecrets, type Secret } from './redact.ts';
@@ -13,6 +18,8 @@ import { takeSnapshot, type PageView } from './snapshot.ts';
 import { botCheckOn, hasPaymentFields } from './walls.ts';
 
 const MAX_SESSIONS = 5;
+/** The most submits a Takeover keeps, the latest: a form posted more often than this is one the person is fighting. */
+const MAX_SUBMITS = 20;
 // A session nothing has asked of in this long closes: the bot's own 24-hour rules close it first, so this catches one
 // the bot lost. Any request counts (#55).
 const IDLE_LIMIT_MS = Number(process.env.SESSION_IDLE_LIMIT_MS ?? 24 * 60 * 60 * 1000);
@@ -49,12 +56,14 @@ type Handle = ElementHandle<Element>;
 
 interface Fill {
   elements: Handle[];
-  /** What a snapshot shows: the Walkthrough key, `[password]` or `[code]`. */
+  /** What a snapshot shows: the Walkthrough key, `[password]`, `[code]` or `[person]`. */
   mark: string;
-  /** What went in: the approved value, an option's label, `ticked` or `left unticked`, or the Secret. */
+  /** What went in: the approved value, an option's label, `ticked` or `left unticked`, or the Secret; nothing for the person's. */
   value: string;
   /** The kind of Secret filled by reference, or null for a Walkthrough key's value. */
   secret: SecretKind | null;
+  /** Whether the person filled it in a Takeover (#60), whatever it now holds. */
+  person: boolean;
 }
 
 type Ref = { kind: 'field'; elements: Handle[]; options: string[] } | { kind: 'submit'; element: Handle } | { kind: 'link'; href: string };
@@ -62,6 +71,9 @@ type Ref = { kind: 'field'; elements: Handle[]; options: string[] } | { kind: 's
 interface Session {
   id: string;
   registration: string;
+  /** The session's own Chrome, on its own display. */
+  browser: Browser;
+  display: Display;
   context: BrowserContext;
   page: Page;
   domains: string[];
@@ -75,6 +87,18 @@ interface Session {
   idle?: ReturnType<typeof setTimeout>;
   /** The action running, which the next waits for. */
   turn: Promise<unknown>;
+  /** Each form the person submitted since their Takeover began, as this service saw it, oldest first (#60). */
+  submits: string[];
+}
+
+/**
+ * What the page reports of the person's hand while they drive: the reports still being recorded, each after the one
+ * before it, since recording one changes the session's fills.
+ */
+interface Watch {
+  session?: Session;
+  recording: Set<Promise<void>>;
+  chain: Promise<void>;
 }
 
 type Body = Record<string, unknown>;
@@ -179,15 +203,115 @@ function refusalOf(e: unknown, what: string): Refused {
   return new Refused('not-allowed', `${what}: ${firstLine(e)}`);
 }
 
-export function createSessions(browser: Browser) {
+/**
+ * A headed Chrome for Testing on a display, with Chromium's sandbox, or an error: one that launches without the sandbox
+ * adequate, as chrome://sandbox says, is closed again.
+ */
+export async function launchSandboxed(chromium: BrowserType, display: string, screen = SCREEN): Promise<Browser> {
+  let browser: Browser;
+  try {
+    browser = await chromium.launch({
+      headless: false,
+      chromiumSandbox: true,
+      env: { ...process.env, DISPLAY: display },
+      args: ['--window-position=0,0', `--window-size=${screen.width},${screen.height}`],
+    });
+  } catch (e) {
+    throw new Error(`refusing to start without Chromium's sandbox: the browser didn't launch with it (${firstLine(e)})`);
+  }
+  const page = await browser.newPage();
+  await page.goto('chrome://sandbox');
+  const sandboxed = (await page.textContent('body'))?.includes('You are adequately sandboxed') ?? false;
+  await page.close();
+  if (!sandboxed) {
+    await browser.close().catch(() => {});
+    throw new Error("refusing to start without Chromium's sandbox: chrome://sandbox says it is not adequate");
+  }
+  return browser;
+}
+
+/** The names a session's page reaches it by: two bindings, and the function that hands over a reported field. */
+interface WatchNames {
+  person: string;
+  submit: string;
+  field: string;
+}
+
+/**
+ * What runs in each document of a session's top-level page, before its own scripts: it tells the session of each field
+ * the person fills or ticks with real input, which only the person's input is while they drive, and of each form
+ * submitted. A binding takes no element, so a field goes by a number, which the session trades for the field. A
+ * page's own script could call these too, but only while the person drives, when the page could send whatever it
+ * liked of its own anyway, and the person sees each field in the view.
+ */
+function takeoverWatch(names: WatchNames) {
+  if (window.top !== window) return;
+  const w = window as unknown as Record<string, (arg?: unknown) => unknown>;
+  const FIELDS = 'input, select, textarea, [contenteditable=""], [contenteditable=true], [role=checkbox], [role=switch], [role=radio], [role=combobox], [role=textbox]';
+  const reported = new WeakMap<Element, number>();
+  // The fields reported and not yet traded, the latest 50 at most: those reported while another drives aren't asked for.
+  const waiting = new Map<number, Element>();
+  let next = 0;
+  Object.defineProperty(window, names.field, {
+    value: (n: number) => {
+      const el = waiting.get(n) ?? null;
+      waiting.delete(n);
+      return el;
+    },
+  });
+  const reportField = (el: Element) => {
+    // Each keystroke fires an event; one report a field each half second is enough to mark it.
+    const now = Date.now();
+    if (now - (reported.get(el) ?? 0) < 500) return;
+    reported.set(el, now);
+    waiting.set(++next, el);
+    if (waiting.size > 50) waiting.delete(waiting.keys().next().value!);
+    void w[names.person]?.(next);
+  };
+  const report = (event: Event, selector = FIELDS) => {
+    if (!event.isTrusted) return;
+    const target = event.composedPath()[0];
+    const el = target instanceof Element ? target.closest(selector) : null;
+    if (el) reportField(el);
+  };
+  // Each change the person makes to a field, box or list fires input. Not change, which a field the service filled
+  // fires once the person's tap moves the focus away from it.
+  window.addEventListener('input', (e) => report(e), true);
+  // A box a page builds from a div fires no input event, only the click that ticks it.
+  window.addEventListener('click', (e) => report(e, '[role=checkbox], [role=switch], [role=radio]'), true);
+  // Nor does a list it builds, whose option the person clicks: the choice is the combobox's that controls the option's
+  // list, or the one open, which the page closes only after this listener has run.
+  window.addEventListener(
+    'click',
+    (e) => {
+      if (!e.isTrusted) return;
+      const target = e.composedPath()[0];
+      const option = target instanceof Element ? target.closest('[role=option]') : null;
+      if (!option) return;
+      const id = option.closest('[role=listbox]')?.id;
+      const controls = id ? `[role=combobox][aria-controls~="${CSS.escape(id)}"], [role=combobox][aria-owns~="${CSS.escape(id)}"]` : null;
+      const box = (controls && document.querySelector(controls)) || document.querySelector('[role=combobox][aria-expanded=true]');
+      if (box) reportField(box);
+    },
+    true,
+  );
+  window.addEventListener('submit', () => void w[names.submit]?.(), true);
+}
+
+export function createSessions(chromium: BrowserType) {
   const sessions = new Map<string, Session>();
+  const watches = new Map<string, Watch>();
   // Registrations whose session is still loading its start page, which count towards the limit.
   const opening = new Set<string>();
 
   async function close(s: Session) {
     if (!sessions.delete(s.id)) return;
+    watches.delete(s.id);
     clearTimeout(s.idle);
     await s.context.close().catch(() => {});
+    await s.browser.close().catch(() => {});
+    // The display goes last, its token with it, so that a view open until now drops (#60).
+    await s.display.stop().catch(() => {});
   }
 
   const armIdle = (s: Session) => {
@@ -208,21 +332,139 @@ export function createSessions(browser: Browser) {
     if (sessions.size + opening.size >= MAX_SESSIONS) throw new Refused('full', `${MAX_SESSIONS} sessions are open`);
 
     opening.add(registration);
-    let context: BrowserContext | undefined;
+    const id = randomUUID();
+    let display: Display | undefined;
+    let browser: Browser | undefined;
     try {
-      context = await browser.newContext(CONTEXT_OPTIONS);
+      try {
+        display = await startDisplay(id);
+        browser = await launchSandboxed(chromium, display.name);
+      } catch (e) {
+        throw new Refused('load-failed', `the session's browser didn't start: ${firstLine(e)}`);
+      }
+      const context = await browser.newContext(CONTEXT_OPTIONS);
+      const holder: Watch = { recording: new Set(), chain: Promise.resolve() };
+      await watchTakeover(context, holder);
+      watches.set(id, holder);
       const page = await context.newPage();
       await navigate(page, target);
-      const s: Session = { id: randomUUID(), registration, context, page, domains, driver: 'none', secrets: [], fills: [], refs: new Map(), turn: Promise.resolve() };
+      const s: Session = {
+        id,
+        registration,
+        browser,
+        display,
+        context,
+        page,
+        domains,
+        driver: 'none',
+        secrets: [],
+        fills: [],
+        refs: new Map(),
+        turn: Promise.resolve(),
+        submits: [],
+      };
+      holder.session = s;
       sessions.set(s.id, s);
+      // A browser that goes away takes its session with it.
+      browser.on('disconnected', () => void close(s));
       armIdle(s);
       return { session: s.id };
     } catch (e) {
-      await context?.close().catch(() => {});
+      watches.delete(id);
+      await browser?.close().catch(() => {});
+      await display?.stop().catch(() => {});
       throw e;
     } finally {
       opening.delete(registration);
     }
+  }
+
+  /**
+   * Before the person stops driving, takes in what the page reported of their hand so far: a round trip to the page,
+   * which any report it sent before arrives ahead of, then each report still being recorded, within a time limit.
+   */
+  async function settleHand(s: Session) {
+    const watch = watches.get(s.id);
+    if (!watch || s.driver !== 'person') return;
+    await Promise.race([
+      (async () => {
+        await s.page.evaluate(() => 0).catch(() => {});
+        await Promise.all([...watch.recording]);
+        await keepTypedSecrets(s);
+      })(),
+      new Promise((r) => setTimeout(r, ELEMENT_WAIT_MS)),
+    ]);
+  }
+
+  /**
+   * A password or one-time code the person typed is a Secret the service didn't fill: it joins the session's, so that
+   * each later snapshot removes it by its exact value, and a screenshot masks the field (settled by the person on #60).
+   */
+  async function keepTypedSecrets(s: Session) {
+    for (const fill of s.fills.filter((f) => f.person)) {
+      const typed = await fill.elements[0]!
+        .evaluate((e) => {
+          if (!(e instanceof HTMLInputElement)) return null;
+          if (e.type === 'password') return { value: e.value, kind: 'password' as const };
+          const code = (e.getAttribute('autocomplete') ?? '').toLowerCase().split(/\s+/).includes('one-time-code');
+          return code ? { value: e.value, kind: 'code' as const } : null;
+        })
+        .catch(() => null);
+      if (typed?.value && !s.secrets.some((x) => x.value === typed.value)) s.secrets.push(typed);
+    }
+  }
+
+  /**
+   * Has the session learn of each field the person fills and each form they submit while they drive (#60): from the
+   * page's own events, through bindings named afresh for each session, and from the top-level page's POSTs.
+   */
+  async function watchTakeover(context: BrowserContext, holder: Watch) {
+    const name = () => `__lab1_${randomBytes(8).toString('hex')}`;
+    const names: WatchNames = { person: name(), submit: name(), field: name() };
+    const personDriving = (page: Page) => holder.session?.driver === 'person' && page === holder.session.page;
+    // A form submitted fires its submit event and then posts; the two within a second are one submit.
+    const submitted = (s: Session) => {
+      const now = new Date();
+      const last = s.submits.at(-1);
+      if (last && now.getTime() - Date.parse(last) < 1_000) return;
+      s.submits = [...s.submits, now.toISOString()].slice(-MAX_SUBMITS);
+    };
+    const record = async (s: Session, n: number) => {
+      try {
+        const handle = await s.page.evaluateHandle(([fn, k]) => (window as unknown as Record<string, (k: number) => Element | null>)[fn]!(k), [names.field, n] as const);
+        const el = handle.asElement() as Handle | null;
+        if (!el) return void handle.dispose().catch(() => {});
+        // The person filled it while they drove, though another may drive by now: the service's next fill of it replaces it.
+        // Fills of a page the person has left go first, since their elements can't be compared with this page's.
+        await prune(s);
+        await recordFill(s, [el], '[person]', '', null, true);
+      } catch {
+        // A page that navigated meanwhile took the field with it.
+      }
+    };
+    await context.exposeBinding(names.person, (source, n: unknown) => {
+      const s = holder.session;
+      if (!s || typeof n !== 'number' || !personDriving(source.page) || source.frame !== s.page.mainFrame()) return;
+      const recording = holder.chain.then(() => record(s, n));
+      holder.chain = recording;
+      holder.recording.add(recording);
+      void recording.finally(() => holder.recording.delete(recording));
+    });
+    await context.exposeBinding(names.submit, (source) => {
+      const s = holder.session;
+      if (s && personDriving(source.page) && source.frame === s.page.mainFrame()) submitted(s);
+    });
+    await context.addInitScript(takeoverWatch, names);
+    // A form posted by a navigation of the top-level page, whether or not its page saw a submit event.
+    context.on('request', (request) => {
+      const s = holder.session;
+      if (!s || request.method() !== 'POST' || !request.isNavigationRequest()) return;
+      try {
+        if (personDriving(request.frame().page()) && request.frame() === s.page.mainFrame()) submitted(s);
+      } catch {
+        // A request with no frame, as a worker's, is no form the person submitted.
+      }
+    });
   }
 
   /** Runs one action at a time in a session, bounded, with the idle clock stopped while it runs. */
@@ -265,12 +507,12 @@ export function createSessions(browser: Browser) {
     }
   }
 
-  async function recordFill(s: Session, elements: Handle[], mark: string, value: string, secret: SecretKind | null = null) {
-    // A field filled again keeps only its latest fill.
-    const firsts = s.fills.map((f) => f.elements[0]!);
-    const i = firsts.length > 0 ? await s.page.evaluate(([list, el]) => list.indexOf(el), [firsts, elements[0]!] as const) : -1;
-    if (i >= 0) s.fills.splice(i, 1);
-    s.fills.push({ elements, mark, value, secret });
+  async function recordFill(s: Session, elements: Handle[], mark: string, value: string, secret: SecretKind | null = null, person = false) {
+    // A field filled again keeps only its latest fill, as does a choice whose radio the person picked anew.
+    const lists = s.fills.map((f) => f.elements);
+    const overlaps = lists.length > 0 ? await s.page.evaluate(([all, els]) => all.flatMap((list, i) => (list.some((e) => els.includes(e)) ? [i] : [])), [lists, elements] as const) : [];
+    s.fills = s.fills.filter((_, i) => !overlaps.includes(i));
+    s.fills.push({ elements, mark, value, secret, person });
   }
 
   const fieldRefs = (s: Session) => [...s.refs].flatMap(([name, ref]) => (ref.kind === 'field' ? [{ name, elements: ref.elements }] : []));
@@ -284,7 +526,7 @@ export function createSessions(browser: Browser) {
     if (button && !(await connected(button))) throw new Refused('stale', 'the button has gone; take a snapshot again');
     try {
       const view = await s.page.evaluateHandle(takeSnapshot, {
-        fills: s.fills.map((f) => ({ elements: f.elements, mark: f.mark })),
+        fills: s.fills.map((f) => ({ elements: f.elements, mark: f.mark, person: f.person })),
         refs: fieldRefs(s).map((r) => r.elements),
         button,
       });
@@ -442,8 +684,31 @@ export function createSessions(browser: Browser) {
       async run(s, body) {
         const driver = DRIVERS.find((d) => d === body.driver);
         if (!driver) throw new Refused('bad-request', `driver must be one of ${DRIVERS.join(', ')}`);
+        if (driver !== 'person') await settleHand(s);
         s.driver = driver;
         return {};
+      },
+    },
+    // The person takes over (#60): they drive, and the session's view gets a token, or keeps the one it has, so that
+    // asking again answers the same link. Only a Takeover that wasn't going on starts its count of submits afresh.
+    '/session/takeover': {
+      driver: null,
+      async run(s) {
+        if (!s.display.minted || s.driver !== 'person') s.submits = [];
+        s.driver = 'person';
+        return { token: s.display.mint() };
+      },
+    },
+    // The Takeover ends: the token is removed, the view's VNC server restarts so that an open view drops, nobody
+    // drives, and the answer is each form the person submitted in it, as this service saw it, oldest first, and the last
+    // of them, or null. Ending it again answers the same.
+    '/session/takeover/end': {
+      driver: null,
+      async run(s) {
+        await settleHand(s);
+        await s.display.revoke();
+        if (s.driver === 'person') s.driver = 'none';
+        return { submits: s.submits, submittedAt: s.submits.at(-1) ?? null };
       },
     },
 

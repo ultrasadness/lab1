@@ -17,7 +17,8 @@ mailbox, recording each mail in the ledger once, #58 verifies a Registration fro
 each other matched mail with a mail run, giving each kind its treatment on Discord. #59 gives the person a card for
 each wall, *stuck* fill run and failed page check, with its route: a Submit tap, a Handoff, or *abandoned* at once.
 #115 puts what a page newly asks for back to the person as an amended Walkthrough, whose Approval has that page filled
-again in the same session.
+again in the same session. #60 lets the person take a Registration's browser over from their phone, to get past a wall
+themselves.
 
 | Path | What it is |
 |---|---|
@@ -26,7 +27,7 @@ again in the same session.
 | `bot/src/rules/` | Rules: each run's Rule files, its prompt's Rules section and the Rule budget; a Correction's sorting run; and the cards of proposed Rules and Interest scope changes, with Keep, Edit and Discard |
 | `bot/src/dossier/` | Dossiers: the pages each one reads, its run's prompt and record, its card within Discord's 4,000 characters, its Product's post, the Product's folder in the Personal database, and the tries at one that can't be written |
 | `bot/src/walkthrough/` | Walkthroughs: the read of the signup page, its run's prompt and record, the card in `#needs-you` and its copy in the Product's post, Edit, Correct, Dismiss, the 14-day lapse and Prepare again, the Approval that starts the Registration, where the Product stands, and `registration.md` |
-| `bot/src/registration/` | Registrations after Approval: the wait for one of 5 sessions, a fill run per page and the fixed actions it acts through, plain code's page check and press under an *intended* mark, the outcome from "what happens on submit", the verification mail's code or link used by plain code or put to the person, the status message, and Stop, Correct and Start again; the cards in `#needs-you` of what waits on the person, the Submit tap, the amended Walkthrough, the Handoff card, the 24-hour close and the read 10 seconds after a final press |
+| `bot/src/registration/` | Registrations after Approval: the wait for one of 5 sessions, a fill run per page and the fixed actions it acts through, plain code's page check and press under an *intended* mark, the outcome from "what happens on submit", the verification mail's code or link used by plain code or put to the person, the status message, and Stop, Correct and Start again; the cards in `#needs-you` of what waits on the person, the Submit tap, the amended Walkthrough, the Takeover, the Handoff card, the 24-hour close and the read 10 seconds after a final press |
 | `bot/src/browser.ts`, `bot/src/root-domain.ts` | The browser service's `read(url)`, `redirect(url)` and a Registration's session over its Unix socket, and the root domain a Product is keyed by |
 | `bot/src/personal-database.ts` | The Personal database writer: one lock over fast-forward, write, commit and push, and the card when histories diverge (ADR 0012) |
 | `bot/src/status.ts` | Silent lines in the `#status` text channel |
@@ -119,7 +120,9 @@ Launch's website redirect leads to a plain site of its own on `.example`, with a
 test serves a real Product's pages from `bot/test/harness/dossier-fixtures.ts`. A HEAD answers 403 unless a test sets its
 answer. A session answers as `browser/src/sessions.ts` does, its comment saying what it leaves out, on pages a test sets:
 where each press leads, and what the page says of the values it holds. `world.browser.presses` is what the pages
-received, and `pause(path)`, `failCloses`, `holdPresses`, `uncertainPress` and `loseSessions()` choose how the service
+received, `takeovers` each token minted for a Takeover's view and when it was revoked, and `personSubmitted` each form
+the person submitted in one; `personFills` and `personSubmits` act as the person in the view. `pause(path)`,
+`failCloses`, `holdPresses`, `uncertainPress` and `loseSessions()` choose how the service
 answers.
 
 The fake `bw` (`bot/test/harness/fake-bw.ts`) is one process per command, as the real one is, and `world.bitwarden` reads
@@ -327,11 +330,13 @@ it *awaiting verification* with its session open, a waitlist ends it *waitlisted
 (`too-many-pages`) leaves the Registration waiting on the person, its session open.
 
 What waits on the person gets a card in `#needs-you` (#59, #10, #12), and the store records each wall met beside the
-walls the read of its signup page predicted. A bot check, a sixth page, a phone check, a site that refuses the VM, a
-sign-in only through other accounts with Google among them, a *stuck* fill run, and a page check that failed on a
-value in a field filled by reference, which a screenshot masks, or on a validity flag other than a required field left
-empty, each get **Hand off** beside **Stop**, and so does a press the browser service refused itself, such as on a
-disabled button, on a *stuck* card. #60 puts **Take over** first where #10 recommends it (settled by the person on #59). Card fields, a form that refuses gmail.com, an
+walls the read of its signup page predicted. Each card offers its route beside **Stop**, as #10 orders it (#60). A bot
+check, a sixth page, a *stuck* fill run, and a page check that failed on a value in a field filled by reference, which a
+screenshot masks, or on a validity flag other than a required field left empty, get **Take over**, then **Hand off**,
+and so does a press the browser service refused itself, such as on a disabled button, on a *stuck* card. A phone check
+gets Hand off first, then Take over, since the number and the code are on the person's phone. A site that refuses the
+VM and a sign-in only through other accounts with Google among them get Hand off alone, and so does a session lost
+after a press, which has no session to take over. Card fields, a form that refuses gmail.com, an
 invite code nobody has, and a sign-in only through other providers end the Registration *abandoned* at once, saying why
 on its status message, with no card. A page that failed the check only on values the person can see, a value or a box
 the page set itself, gets a **Submit tap**: a screenshot of the page as it stands, with the named button outlined, each
@@ -367,7 +372,30 @@ off them. The 24-hour close keeps counting from the Approval that started the Re
 a line for each one approved. The person's Edit of a value makes a new version on the same card, and is a Correction,
 sorted as any other. An amended Walkthrough whose run records no values, or whose page asks for a password where the
 Walkthrough has none, for more fields than a card holds, or to tick a box whose links can't be shown whole, waits at
-Hand off and Stop instead, saying why. While no provider can serve its run, it is tried again every 5 minutes.
+Take over, Hand off and Stop instead, saying why. While no provider can serve its run, it is tried again every 5 minutes.
+
+**Take over** opens the Registration's browser on the person's phone (#60, ADR 0006). Its tap waits up to 2 s for the
+browser service to mint the token of the session's view, and only then keeps the Takeover and turns the card in place
+into the Takeover's: **Open the view**, a link to noVNC on the tailnet (`browser.takeoverUrl` in the config), then
+**Continue · no account made** and **I submitted**. While the person drives, the status message carries neither Stop
+nor Correct, and a tap on an earlier one is refused, as is Hand off: the Takeover ends only by Continue, I submitted or
+its 24-hour close (settled by the person on #60). Each end is kept before the tap is answered, and carried out once
+the browser service has revoked the token, which a later pass asks it again for if it can't be reached. **Continue**
+means no account was made, even after a final press: the page goes back to a fill run, told to fill the password again
+by reference, since the page may have cleared it, and to leave each field the person filled, which its snapshot shows
+as `[person]`; plain code checks the page and presses under a new *intended* mark. **I submitted** moves the
+Registration on as the Walkthrough's "what happens on submit" says, as a final press does (settled by the person on
+#60): *waitlisted* or *registered*, or *awaiting verification*, where the search for its mail starts at the first form
+the person submitted in the view, as the browser service saw it, or at the final press before a Takeover from the
+notice below, and each mail's 1-minute window is measured from the latest of those before Gmail received it. With none
+of them, its verification mail goes to the person, and the search starts at the Takeover. Mail that comes during a
+Takeover waits for its end, even one plain code was reading as the person took over, and no mail run reads it until
+Continue lets it go; nor does a Takeover begin once a verification mail is taken. A Takeover with neither by its 24-hour
+close, 24 hours after the Approval, or after the final press when it was taken over from the notice below, counts as
+submitted: the Registration is *handed off*, its session closed with its token, and its Handoff card says so. A
+verification mail that comes later moves it on as one handed off for want of a mail does (settled by the person on
+#60). A Take over that crosses another, or a Hand off, or that the browser service answers too late, gives back any
+token no card shows.
 
 Hand off makes the Registration *handed
 off* and closes its session, and a **Handoff** card gives the person numbered steps, the values they approved to copy,
@@ -379,14 +407,14 @@ A Registration with nothing final pressed 24 hours after the Approval that start
 ("Closed after 24 hours; nothing was submitted") with **Start again**, in any state before the final press, *queued*
 and held on Bitwarden included (settled by the person on #59). If the same form is still showing on the same URL 10
 seconds after a final press that left the Registration *awaiting verification*, plain code posts a notice that it may
-have been rejected, with **Hand off**: its URL, its forms' fields by type and name and their buttons by label read the
+have been rejected, with **Take over** and **Hand off**: its URL, its forms' fields by type and name and their buttons by label read the
 same as when it was pressed, whatever the fields hold, the buttons' state or the labels say. Nothing changes state on its own. A waitlist or a log-in outcome closes its session at the press, so no page is
 read after it (settled by the person on #59).
 
 The status message is edited in place, silently, through *queued*, *filling page n*, *checking page n*, *pressing
 <button>*, *submitted* and *verified* to the outcome, and `registration.md` gets the submitted line, how the
 verification mail was used, and the outcome, in bold.
-**Stop** is on it until the final press. It writes a mark that the store write marking a press *intended* checks, ends
+**Stop** is on it until the final press, but for while a Takeover goes on. It writes a mark that the store write marking a press *intended* checks, ends
 the fill run, closes the session and leaves the Registration *abandoned* ("stopped by you; nothing submitted") with
 **Start again**. Start again prepares a fresh Walkthrough from a new read, and its Approval starts the same Registration
 again in a new session, with the vault item it had, once any session the earlier Approval left open is closed;
@@ -674,7 +702,12 @@ its page, version and run, a `registration.amended-unprepared` line one that cou
 `registration.amended-copy-unposted` line a copy Discord didn't take, and a `registration.filled-again` line a page filled
 again because the fill run left empty only what the Walkthrough approves. A `registration.stopped` line with `by` `closed` names a 24-hour close. A
 `registration.still-showing` line says whether the form still showed 10 seconds after a final press, and a
-`registration.still-unread` line why that page couldn't be read.
+`registration.still-unread` line why that page couldn't be read. A `registration.taken-over` line names a Takeover
+begun, with the state it was taken over from, a `registration.takeover-unminted` line a Take over the browser service
+didn't answer, a `registration.takeover-ending` line the end the person tapped, a `registration.takeover-unended` line
+an end the browser service didn't take yet, and a `registration.takeover-ended` line an end carried out, with the
+submit the service saw. A `registration.verification-mail-left` line names a verification mail plain code read while
+the person took the session over, which waits for the Takeover's end. No line holds a Takeover's token.
 
 Every 5 minutes the bot pings its check on healthchecks.io, at the URL in `healthchecks-ping-bot`, but only while it
 is logged in to Discord and its store takes a write: it writes the time to the store first. A ping withheld gets a

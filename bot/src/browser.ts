@@ -2,7 +2,9 @@
 // before any Approval: a Dossier's pages, and the signup page a Walkthrough is prepared from. A Registration's session
 // (#56) is one in-memory context there, which a fill run drives through the fixed actions and plain code through its
 // own: the page check, the fingerprint, the screenshot of a Submit tap (#59) and the press, and an emailed code or link (#58). The bot imports nothing from browser/, so the part of the
-// socket's API it reads is written out here (browser/src/api.ts holds the whole of it).
+// socket's API it reads is written out here (browser/src/api.ts holds the whole of it). Since #60 the person may take a
+// session over from their phone: the service mints the token of the session's view, and at the Takeover's end
+// revokes it and answers the last form the person submitted in it.
 import http from 'node:http';
 
 /** What a read sees of a page. Every string in it has had random-looking strings replaced by `[random]`. */
@@ -26,7 +28,7 @@ export interface Form {
 export interface Field {
   /** In a session's snapshot, how the session's actions name the field: `f1`, `f2`… */
   ref?: string;
-  /** In a session's snapshot, what filled the field: its Walkthrough key, `[password]` or `[code]`. */
+  /** In a session's snapshot, what filled the field: its Walkthrough key, `[password]`, `[code]`, or `[person]` (#60). */
   filled?: string;
   type: string;
   name: string | null;
@@ -124,6 +126,11 @@ export type SessionAnswer<T extends object = object> = ({ ok: true } & T) | { ok
 
 /** How long a session's request may take: the service ends an action at 60 s itself, and a page's load before that. */
 const SESSION_TIMEOUT_MS = 90_000;
+/**
+ * How long minting a Takeover's token may take: the tap waits for it, and Discord takes a tap's answer for 3 s. The
+ * service writes one file, so a service slower than this is one in trouble.
+ */
+const TAKEOVER_TIMEOUT_MS = 2_000;
 
 export class BrowserService {
   #socketPath: string;
@@ -178,6 +185,30 @@ export class BrowserService {
 
   async drive(session: string, driver: Driver): Promise<SessionAnswer> {
     return plain(await this.#session('/session/drive', { session, driver }));
+  }
+
+  /**
+   * The person takes the session over (#60): they drive it, and its view has a token, the one it had while a Takeover
+   * goes on. Bounded by 2 s, since the tap that asks waits for it.
+   */
+  async takeOver(session: string): Promise<SessionAnswer<{ token: string }>> {
+    const answer = await this.#session('/session/takeover', { session }, TAKEOVER_TIMEOUT_MS);
+    if (!answer.ok) return answer;
+    const { token } = answer.body as { token?: unknown };
+    if (!isString(token) || !/^[A-Za-z0-9_-]{16,64}$/.test(token)) throw new Error("The browser service's answer holds no Takeover token");
+    return { ok: true, token };
+  }
+
+  /**
+   * Ends the Takeover: its token is removed and an open view drops. The answer is each form the person submitted in
+   * it, as the service saw it, oldest first; ending it again answers the same. A time it can't read is left out.
+   */
+  async endTakeover(session: string): Promise<SessionAnswer<{ submits: string[] }>> {
+    const answer = await this.#session('/session/takeover/end', { session });
+    if (!answer.ok) return answer;
+    const { submits } = (answer.body ?? {}) as { submits?: unknown };
+    const times = array(submits).flatMap((t) => (isString(t) && !Number.isNaN(Date.parse(t)) ? [new Date(t).toISOString()] : []));
+    return { ok: true, submits: times.sort() };
   }
 
   /** Adds a domain to an open session's, as an amended Walkthrough's Approval of a host off them does (#115). */
@@ -270,8 +301,8 @@ export class BrowserService {
     return plain(await this.#session('/plain-code/open-link', { session, url }));
   }
 
-  async #session(path: string, payload: unknown): Promise<{ ok: true; body: unknown } | { ok: false; error: Refusal }> {
-    const { status, body } = await this.#request(path, payload, SESSION_TIMEOUT_MS);
+  async #session(path: string, payload: unknown, timeoutMs = SESSION_TIMEOUT_MS): Promise<{ ok: true; body: unknown } | { ok: false; error: Refusal }> {
+    const { status, body } = await this.#request(path, payload, timeoutMs);
     if (status === 200) return { ok: true, body };
     const error = (body as { error?: { kind?: unknown; message?: unknown; check?: unknown; host?: unknown } } | null)?.error;
     if ((status >= 500 && status !== 502 && status !== 504) || !isString(error?.kind)) {

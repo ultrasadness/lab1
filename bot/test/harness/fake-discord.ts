@@ -86,8 +86,10 @@ export interface SeenButton {
   label: string;
   customId: string;
   disabled: boolean;
-  /** Discord's button style: 1 is blue (Primary), 2 grey, 3 green, 4 red. */
+  /** Discord's button style: 1 is blue (Primary), 2 grey, 3 green, 4 red, 5 a link. */
   style: number;
+  /** A link button's URL, in place of its custom_id. */
+  url?: string;
 }
 
 export interface SeenMessage {
@@ -691,6 +693,8 @@ function checkMessage(message: MessagePayload): string | undefined {
       problem = 'a section needs 1 to 3 text displays and an accessory';
     }
     if (c.type === 2 && c.style !== 5 && (!c.custom_id || c.custom_id.length > 100)) problem = 'a button needs a custom_id of 1 to 100 characters';
+    // Discord's docs: a link button has a URL of at most 512 characters, and no custom_id.
+    if (c.type === 2 && c.style === 5 && (!c.url || c.url.length > 512 || c.custom_id)) problem = 'a link button needs a url of at most 512 characters, and no custom_id';
     if (c.type === 2 && (c.label ?? '').length > 80) problem = 'a button label is over 80 characters';
     if (c.type === 1 && (!c.components?.length || c.components.length > 5 || c.components.some((b) => b.type !== 2))) {
       problem = 'an action row needs 1 to 5 buttons';
@@ -838,7 +842,7 @@ function seen(message: StoredMessage): SeenMessage {
         if (a) count += 1;
         continue;
       }
-      if (c.type === 2) buttons.push({ label: c.label ?? '', customId: c.custom_id ?? '', disabled: c.disabled === true, style: Number(c.style) });
+      if (c.type === 2) buttons.push({ label: c.label ?? '', customId: c.custom_id ?? '', disabled: c.disabled === true, style: Number(c.style), ...(c.url ? { url: c.url } : {}) });
       if (c.type === 12) {
         for (const item of (c.items ?? []) as { media?: { url?: string } }[]) {
           const file = message.files?.find((f) => `attachment://${f.name}` === item.media?.url);

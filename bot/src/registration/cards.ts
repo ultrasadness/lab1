@@ -3,9 +3,10 @@
 // only values the person can see failed it. Walls nothing can get past end the Registration *abandoned* at once and get
 // no card. A Handoff card gives the person the rest of a Registration to finish on their own device: numbered steps,
 // the approved values to copy, and the password through AutoFill, with Done. A page that newly asks for something gets
-// an amended Walkthrough instead (#115, `amended.ts`), with Approve and Stop. Take over comes with #60, which puts it
-// first where #10's routes do; until then each card offers only what works.
-import { button, ButtonStyle, cut, escapeMarkdown, image, MESSAGE_LIMITS, text, type Button, type MediaGallery, type TextDisplay } from '../discord/components.ts';
+// an amended Walkthrough instead (#115, `amended.ts`), with Approve and Stop. Take over (#60) comes first where #10's
+// routes put it, and second at a phone check: its tap turns the card into the Takeover's, a link to the view with
+// Continue · no account made and I submitted.
+import { button, ButtonStyle, cut, escapeMarkdown, image, linkButton, MESSAGE_LIMITS, text, type Button, type MediaGallery, type TextDisplay } from '../discord/components.ts';
 import type { Upload } from '../discord/rest.ts';
 import { shortTime } from '../pacific.ts';
 import { beforeFinalPress, handOffCause, type CardAbout, type CheckedRule, type HandOff, type RegistrationCard, type StoredRegistration, type WaitsOn } from '../store.ts';
@@ -15,6 +16,8 @@ import { hasPasswordField, type Walkthrough } from '../walkthrough/walkthrough.t
 
 /** The rules of the page check a Submit tap answers: a value or a box the person can see on the screenshot. */
 const SUBMIT_TAP_RULES = ['unapproved-value', 'unapproved-box'];
+/** The rules of the page check whose card offers Take over first (#60). */
+const TAKE_OVER_RULES = ['invalid', 'other-terms', 'off-host'];
 
 /** What a wall is, as a card says it. */
 const WALL_TEXT: Record<string, string> = {
@@ -158,6 +161,8 @@ export function cardFits(card: RegistrationCard, r: StoredRegistration): boolean
       return r.state === 'handed-off';
     case 'still-showing':
       return r.state === 'awaiting-verification';
+    case 'takeover':
+      return r.state === 'in-takeover' && r.takeover?.card === card.id;
   }
 }
 
@@ -180,26 +185,31 @@ export function endedText(r: StoredRegistration): string {
       return r.state;
     case 'awaiting-verification':
       return 'submitted, awaiting verification';
+    case 'in-takeover':
+      return 'taken over by you';
     default:
       return 'moved on';
   }
 }
 
 // Each button names the card it is on, by its id in the store; an amended Walkthrough's Approve and Edit name the version
-// shown too, and Edit the value it changes (`amended.ts`).
-export const cardButtonId = (action: 'handoff' | 'stop' | 'done', cardId: number) => `${action}:regcard:${cardId}`;
+// shown too, and Edit the value it changes (`amended.ts`). Take over, Continue and I submitted follow the same form (#60).
+const CARD_BUTTONS = ['handoff', 'stop', 'done', 'takeover', 'continue', 'submitted'] as const;
+type CardButton = (typeof CARD_BUTTONS)[number];
+export const cardButtonId = (action: CardButton, cardId: number) => `${action}:regcard:${cardId}`;
 export const submitId = (cardId: number, fingerprint: string) => `submit:regcard:${cardId}:${fingerprint}`;
 
 export type CardAction =
-  | { action: 'handoff' | 'stop' | 'done'; cardId: number }
+  | { action: CardButton; cardId: number }
   | { action: 'submit'; cardId: number; fingerprint: string }
   | { action: 'approve'; cardId: number; version: number }
   | { action: 'edit'; cardId: number; version: number; field: number };
 
 /** What a button on a Registration's card does, and the card, or undefined if the id isn't one's. */
 export function cardAction(customId: string): CardAction | undefined {
-  const plain = customId.match(/^(handoff|stop|done):regcard:(\d+)$/);
-  if (plain) return { action: plain[1] as 'handoff' | 'stop' | 'done', cardId: Number(plain[2]) };
+  const plain = customId.match(/^([a-z]+):regcard:(\d+)$/);
+  const action = CARD_BUTTONS.find((a) => a === plain?.[1]);
+  if (plain && action) return { action, cardId: Number(plain[2]) };
   const submit = customId.match(/^submit:regcard:(\d+):([0-9a-f]{64})$/);
   if (submit) return { action: 'submit', cardId: Number(submit[1]), fingerprint: submit[2]! };
   const approve = customId.match(/^approve:regcard:(\d+):(\d+)$/);
@@ -225,7 +235,29 @@ export interface CardInput {
   closesAt: Date;
 }
 
-/** A waiting card's heading, body and buttons: what stopped the Registration, and Hand off beside Stop. */
+/**
+ * Where Take over goes among what a card offers, by #10's routes (#60, as #59 left them): first at a bot check, a sixth
+ * page, a stuck fill run, and a check that failed on `invalid`, `other-terms`, `off-host` or a field holding a Secret,
+ * or a press the browser service refused; after Hand off at a phone check, whose number and code are on the person's
+ * phone; and not at all at a blocked site or a sign-in only through Google, nor for a session that is lost, nor for a
+ * check that failed only on values a Submit tap shows, whose card falls back to Hand off when it can't be shown.
+ */
+export function takeOverPlace(waitsOn: WaitsOn): 'first' | 'second' | null {
+  switch (waitsOn.kind) {
+    case 'wall':
+      if (waitsOn.wall === 'phone') return 'second';
+      return waitsOn.wall === 'bot-check' || waitsOn.wall === 'too-many-pages' ? 'first' : null;
+    case 'stuck':
+      return waitsOn.reason === 'session-lost' ? null : 'first';
+    case 'check':
+      if (waitsOn.refusal) return 'first';
+      return (waitsOn.rules ?? []).some((r) => TAKE_OVER_RULES.includes(r.rule) || r.secret) ? 'first' : null;
+    case 'held':
+      return null;
+  }
+}
+
+/** A waiting card's heading, body and buttons: what stopped the Registration, and its route beside Stop. */
 export function waitingCard(card: RegistrationCard & { kind: 'waiting' }, input: CardInput): { heading: string; body: TextDisplay[]; buttons: Button[] } {
   const { walkthrough: w } = input;
   const product = escapeMarkdown(cut(w.product, 60));
@@ -253,17 +285,17 @@ export function waitingCard(card: RegistrationCard & { kind: 'waiting' }, input:
   }
   if (waitsOn.kind !== 'check' && waitsOn.kind !== 'held' && waitsOn.note) lines.push(codeBlock(waitsOn.note));
   const google = waitsOn.kind === 'wall' && waitsOn.wall === 'oauth-only';
-  lines.push(
-    google
-      ? `**Hand off** gives you the steps to sign up on your own device with Google, choosing the Signup mailbox's own Google account, ${w.identity.plainAddress}. **Stop** ends it.`
-      : '**Hand off** gives you the steps to finish it on your own device, with the values you approved and the password from AutoFill. **Stop** ends it.',
-  );
+  const place = takeOverPlace(waitsOn);
+  const takeOver = place ? `**Take over** opens this Registration's browser on your phone, to get past it yourself. ` : '';
+  const handOff = google
+    ? `**Hand off** gives you the steps to sign up on your own device with Google, choosing the Signup mailbox's own Google account, ${w.identity.plainAddress}. `
+    : '**Hand off** gives you the steps to finish it on your own device, with the values you approved and the password from AutoFill. ';
+  lines.push(`${place === 'second' ? handOff + takeOver : takeOver + handOff}**Stop** ends it.`);
   lines.push(`-# Left alone, it closes ${shortTime(input.closesAt)}, 24 hours after its Approval, with nothing submitted. See <#${input.threadId}>.`);
-  return {
-    heading,
-    body: [text(lines.join('\n'))],
-    buttons: [button(cardButtonId('handoff', card.id), 'Hand off', ButtonStyle.Primary), button(cardButtonId('stop', card.id), 'Stop', ButtonStyle.Danger)],
-  };
+  const takeOverButton = button(cardButtonId('takeover', card.id), 'Take over', place === 'first' ? ButtonStyle.Primary : ButtonStyle.Secondary);
+  const handOffButton = button(cardButtonId('handoff', card.id), 'Hand off', place === 'first' ? ButtonStyle.Secondary : ButtonStyle.Primary);
+  const route = place === 'first' ? [takeOverButton, handOffButton] : place === 'second' ? [handOffButton, takeOverButton] : [handOffButton];
+  return { heading, body: [text(lines.join('\n'))], buttons: [...route, button(cardButtonId('stop', card.id), 'Stop', ButtonStyle.Danger)] };
 }
 
 /** A Handoff card's heading, body and Done: why it is the person's, numbered steps, the values to copy, and the password through AutoFill. */
@@ -280,9 +312,11 @@ export function handoffCard(card: RegistrationCard & { kind: 'handoff' }, input:
       ? `Its terms ban accounts made by a bot, so you sign up on your own device.`
       : card.cause === 'no-mail'
         ? `The form was submitted as ${address}${r.submittedAt ? ` ${shortTime(new Date(r.submittedAt))}` : ''}, and no verification mail came within 24 hours. The account may exist.`
-        : submitted
-          ? `You handed it off after ${escapeMarkdown(handOff!.from)}. The form was submitted, and may have been rejected.`
-          : `You handed it off at ${escapeMarkdown(handOff!.from)}. Nothing was submitted.`;
+        : handOff?.takeover
+          ? `Your Takeover at ${escapeMarkdown(handOff.from)} ended with neither Continue nor I submitted, so it counts as submitted: the account may exist.`
+          : submitted
+            ? `You handed it off after ${escapeMarkdown(handOff!.from)}. The form was submitted, and may have been rejected.`
+            : `You handed it off at ${escapeMarkdown(handOff!.from)}. Nothing was submitted.`;
 
   /**
    * The card's text: in full, or, when that is too long for Discord, compact, with each label cut shorter and each
@@ -364,16 +398,45 @@ export function submitTapCard(
 
 /**
  * The notice of a form still showing 10 seconds after its final press (#10): it may have been rejected, nothing changes
- * by itself, and Hand off gives the person the steps.
+ * by itself, and Take over or Hand off let the person look.
  */
 export function stillShowingCard(card: RegistrationCard & { kind: 'still-showing' }, input: CardInput): { heading: string; body: TextDisplay[]; buttons: Button[] } {
   const product = escapeMarkdown(cut(input.walkthrough.product, 60));
   const lines = [
     `The form is still showing after **${escapeMarkdown(cut(card.button, 100))}** was pressed; it may have been rejected.`,
-    "Nothing changes by itself: the Registration waits for its verification mail, and is handed off to you if none comes within 24 hours of the press. **Hand off** gives you the steps to check it on your own device now.",
+    'Nothing changes by itself: the Registration waits for its verification mail, and is handed off to you if none comes within 24 hours of the press. **Take over** opens its browser on your phone to look, and **Hand off** gives you the steps to check it on your own device.',
     `-# See <#${input.threadId}>.`,
   ];
-  return { heading: `Still showing? · ${product}`, body: [text(lines.join('\n'))], buttons: [button(cardButtonId('handoff', card.id), 'Hand off', ButtonStyle.Primary)] };
+  return {
+    heading: `Still showing? · ${product}`,
+    body: [text(lines.join('\n'))],
+    buttons: [button(cardButtonId('takeover', card.id), 'Take over', ButtonStyle.Primary), button(cardButtonId('handoff', card.id), 'Hand off', ButtonStyle.Secondary)],
+  };
+}
+
+/** The link a Takeover's card opens: noVNC's page on the view's own HTTPS port, routed to the session's display by its token. */
+export const takeoverLink = (takeoverUrl: string, token: string) => `${takeoverUrl}/takeover.html?path=${encodeURIComponent(`websockify?token=${token}`)}`;
+
+/**
+ * A Takeover's card (#60), into which the card tapped turns: the link to the view, then Continue · no account made
+ * and I submitted, the only ways the person ends it before its 24-hour close.
+ */
+export function takeoverCard(card: RegistrationCard & { kind: 'takeover' }, input: CardInput & { link: string; closesAt: Date }): { heading: string; body: TextDisplay[]; buttons: Button[] } {
+  const product = escapeMarkdown(cut(input.walkthrough.product, 60));
+  const lines = [
+    `You took over at ${escapeMarkdown(card.from)}. **Open the view** shows this Registration's browser on your phone. Tap the keyboard button in the view's side bar to type: tapping a field doesn't raise your keyboard.`,
+    '**Continue · no account made** when nothing was submitted: the Assistant fills the password again, reads the page and presses its button after the page check. **I submitted** once you submitted the form yourself: the Registration then waits for its verification mail.',
+    `-# Left with neither, at ${shortTime(input.closesAt)} it counts as submitted and is handed off to you. Stop waits until it ends. See <#${input.threadId}>.`,
+  ];
+  return {
+    heading: `Takeover · ${product}`,
+    body: [text(lines.join('\n'))],
+    buttons: [
+      linkButton('Open the view', input.link),
+      button(cardButtonId('continue', card.id), 'Continue · no account made', ButtonStyle.Primary),
+      button(cardButtonId('submitted', card.id), 'I submitted', ButtonStyle.Success),
+    ],
+  };
 }
 
 /** The line a handled card shrinks to. */

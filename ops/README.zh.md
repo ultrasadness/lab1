@@ -40,7 +40,9 @@
 - 机器人在 `personalDatabase.dir` 的 Personal database checkout，`origin` 指向仓库的 ssh URL，deploy key 能用之后再检出 `main`；
 - `ops/systemd/` 里的单元，以及浏览器服务的套接字目录 `/run/lab1-browser`，每次开机都会重新建好；
 - 编码会话的设置；
-- 防火墙，然后是 compose 项目，最后是机器人。
+- 防火墙，然后是 compose 项目；
+- tailnet 上的 Takeover 视图（#60）：在 `browser.takeoverUrl` 指定的 HTTPS 端口上运行 `tailscale serve`，转给浏览器服务旁边的视图套接字 `/run/lab1-browser/takeover.sock`，tailscaled 在重启之后仍保留这个设置；
+- 最后是机器人。
 
 不带 `--dry-run` 时，`ops/install` 只运行 `main` 里有的东西，因为编码会话就在它运行的那个 checkout 里工作：只要那里的 `ops/` 和 `main` 不同，它就拒绝运行，并说明哪里不同（在 #71 上确定）。`sudo ops/install --dry-run` 说明会改什么，但什么都不改，还会运行尚未提交的改动；它不需要 root。如果给出的 Personal database 的 checkout 里还什么都没检出，它还会通过 deploy key 去问 GitHub 它会拉取到什么。没有 root 时它看不到凭据目录里面，所以会把每个令牌都列为缺失。
 
@@ -151,7 +153,7 @@ sudo docker start new-api
 
 `npm test` 会和其他测试一起运行 `ops/test/`。这些测试把 VM 放在一个临时目录里（`OPS_ROOT`），用假的系统命令和假的外部服务，只用假的令牌：
 
-- `install.test.ts` 安装两次，检查第二次什么都不改；它还覆盖试运行、经过一个只放行已添加的 deploy key 的假 GitHub 的 Personal database、`--deploy`、`systemd-analyze verify` 读到的单元文件，以及 `ops/install` 不在 bash 忽略 `set -e` 的地方做任何改动；
+- `install.test.ts` 安装两次，检查第二次什么都不改；它还覆盖试运行、经过一个只放行已添加的 deploy key 的假 GitHub 的 Personal database、`--deploy`、Takeover 视图的 `tailscale serve`（用一个像 v1.104.5 那样保存 Unix 套接字目标的假 `tailscale`）、`systemd-analyze verify` 读到的单元文件，以及 `ops/install` 不在 bash 忽略 `set -e` 的地方做任何改动；
 - `token.test.ts` 输入每一种令牌，包括在一个会回显输入的终端下输入，并检查写入了什么、重启了什么；
 - `bitwarden-trial.test.ts` 让 `ops/bitwarden/trial` 对着机器人测试用的假 `bw` 运行，并检查它什么时候失败、是否不打印任何值，以及它打印的 `bw` 每个回答的结构是否和 2026-11-14 真实账号给出的一样（#109）；
 - `docker-helper.test.ts` 像 systemd 那样，在 `systemd-socket-activate` 后面运行辅助程序，配一个假的 `docker`；

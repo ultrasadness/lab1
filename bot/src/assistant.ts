@@ -252,6 +252,7 @@ export async function startAssistant(options: {
     stoppedCard: (productId) => walkthroughs.stoppedCard(productId),
     plainWork: (work) => plainWork(work().catch((error: unknown) => log('registration.work-failed', { error: errorText(error) }))),
     finalPressed: (productId) => verifications.pressed(productId),
+    takeoverSubmitted: () => verifications.read(),
     clock,
     log,
   });
@@ -649,10 +650,11 @@ async function answer(
         await proposal.work?.();
       }
     }
+    // A Registration's Take over waits for the browser service's token before it answers (#60), at most 2 s.
+    const ofRegistration = interaction.type === 3 ? options.registrations.tap(customId, { messageId: interaction.message?.id, userId: userId!, interactionId: interaction.id }) : undefined;
     const walkthrough =
       interaction.type === 3
-        ? (options.registrations.tap(customId, { messageId: interaction.message?.id, userId: userId!, interactionId: interaction.id }) ??
-          options.walkthroughs.tap(customId, { userId: userId!, interactionId: interaction.id, messageId: interaction.message?.id }))
+        ? ((await ofRegistration) ?? options.walkthroughs.tap(customId, { userId: userId!, interactionId: interaction.id, messageId: interaction.message?.id }))
         : interaction.type === 5
           ? (options.registrations.submit(customId, (field) => popupField(interaction, field)) ??
             options.walkthroughs.submit(customId, (field) => popupField(interaction, field), interaction.message?.id))

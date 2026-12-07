@@ -144,6 +144,8 @@ export class FakeGmail {
   #historyFrom = 0;
   #limited: { status: 429 | 403; retryAfterSeconds?: number }[] = [];
   #held = new Set<string>();
+  /** The messages whose read after this many more waits until the test lets it go, each with what lets it go. */
+  #pausedAfter = new Map<string, { reads: number; gate: Promise<void> }>();
   /** Messages deleted once they have been read so many more times. */
   #removeAfter = new Map<string, number>();
   /** Messages whose next read, once they have been read so many more times, is refused for a rate limit. */
@@ -287,6 +289,17 @@ export class FakeGmail {
     this.#held.add(id);
   }
 
+  /**
+   * Once the message has been read this many more times, its next read waits until the function this returns is
+   * called, then is answered as the message then stands, as a slow Gmail answers.
+   */
+  pauseAfterReads(id: string, reads: number): () => void {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    this.#pausedAfter.set(id, { reads, gate });
+    return release;
+  }
+
   /** Requests for messages are answered again; one held stays held. */
   releaseHolds(): void {
     this.#held.clear();
@@ -300,6 +313,26 @@ export class FakeGmail {
   /** The requests the bot made for this message's content. */
   readsOf(id: string): GmailRequest[] {
     return this.requests.filter((r) => r.path === `/messages/${id}`);
+  }
+
+  #answerMessage(id: string, url: URL, json: (status: number, value: unknown, headers?: Record<string, string>) => void): void {
+    const message = this.#messages.get(id);
+    if (!message) return json(404, errorBody(404, 'NOT_FOUND', 'notFound', 'Requested entity was not found.'));
+    const limitAfter = this.#limitAfter.get(message.id);
+    if (limitAfter && limitAfter.reads === 0) {
+      this.#limitAfter.delete(message.id);
+      return json(429, errorBody(429, 'RESOURCE_EXHAUSTED', 'rateLimitExceeded', 'Rate Limit Exceeded'), { 'retry-after': String(limitAfter.retryAfterSeconds) });
+    }
+    if (limitAfter) limitAfter.reads -= 1;
+    if ((url.searchParams.get('format') ?? 'full') !== 'full') return json(400, errorBody(400, 'INVALID_ARGUMENT', 'invalidArgument', 'This fake serves format=full only'));
+    const left = this.#removeAfter.get(message.id);
+    if (left !== undefined && left <= 1) {
+      this.#removeAfter.delete(message.id);
+      this.#messages.delete(message.id);
+    } else if (left !== undefined) {
+      this.#removeAfter.set(message.id, left - 1);
+    }
+    return json(200, message);
   }
 
   #handle(req: http.IncomingMessage, body: string, res: http.ServerResponse): void {
@@ -339,23 +372,15 @@ export class FakeGmail {
         this.#heldRequests.push(res);
         return;
       }
-      const message = this.#messages.get(one[1]!);
-      if (!message) return json(404, errorBody(404, 'NOT_FOUND', 'notFound', 'Requested entity was not found.'));
-      const limitAfter = this.#limitAfter.get(message.id);
-      if (limitAfter && limitAfter.reads === 0) {
-        this.#limitAfter.delete(message.id);
-        return json(429, errorBody(429, 'RESOURCE_EXHAUSTED', 'rateLimitExceeded', 'Rate Limit Exceeded'), { 'retry-after': String(limitAfter.retryAfterSeconds) });
+      const paused = this.#pausedAfter.get(one[1]!);
+      if (paused && paused.reads === 0) {
+        // Answered as it stands once the test lets it go.
+        this.#pausedAfter.delete(one[1]!);
+        void paused.gate.then(() => this.#answerMessage(one[1]!, url, json));
+        return;
       }
-      if (limitAfter) limitAfter.reads -= 1;
-      if ((url.searchParams.get('format') ?? 'full') !== 'full') return json(400, errorBody(400, 'INVALID_ARGUMENT', 'invalidArgument', 'This fake serves format=full only'));
-      const left = this.#removeAfter.get(message.id);
-      if (left !== undefined && left <= 1) {
-        this.#removeAfter.delete(message.id);
-        this.#messages.delete(message.id);
-      } else if (left !== undefined) {
-        this.#removeAfter.set(message.id, left - 1);
-      }
-      return json(200, message);
+      if (paused) paused.reads -= 1;
+      return this.#answerMessage(one[1]!, url, json);
     }
     return json(404, errorBody(404, 'NOT_FOUND', 'notFound', 'Not Found'));
   }

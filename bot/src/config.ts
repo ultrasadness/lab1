@@ -66,8 +66,11 @@ export interface Config {
     needsYouChannelId: string;
   };
   productHunt: { apiUrl: string };
-  /** The browser service's Unix socket, which only the bot's user can reach (ADR 0006). */
-  browser: { socketPath: string };
+  /**
+   * The browser service's Unix socket, which only the bot's user can reach (ADR 0006), and where a Takeover's link
+   * opens its view (#60): the tailnet's HTTPS address that `tailscale serve` passes to the view's socket, with its port.
+   */
+  browser: { socketPath: string; takeoverUrl: string };
   /** How the bot runs `bw`, the Bitwarden CLI that `ops/install` pins, once per operation (ADR 0009). */
   bitwarden: {
     command: string[];
@@ -191,6 +194,8 @@ export function checkConfig(config: Config): string[] {
   if (!(config.miner?.retryMinutes > 0)) problems.push('miner.retryMinutes must be above 0');
   if (!/^\d{2}:\d{2}$/.test(config.miner?.lateAt ?? '')) problems.push('miner.lateAt must look like 06:00');
   if (!config.browser?.socketPath?.startsWith('/')) problems.push("browser.socketPath must be the browser service's socket, as an absolute path");
+  // The view's port speaks only HTTPS, so a link without it fails on the phone (#21).
+  if (!/^https:\/\/[^/?#\s]+$/.test(config.browser?.takeoverUrl ?? '')) problems.push("browser.takeoverUrl must be the Takeover view's https:// address, with its port and no path");
   if (!(config.bitwarden?.command?.length > 0)) problems.push('bitwarden.command must name the command that runs bw');
   if (!(config.bitwarden?.timeoutSeconds > 0)) problems.push('bitwarden.timeoutSeconds must be above 0');
   if (typeof config.walkthroughs?.on !== 'boolean') problems.push('walkthroughs.on must be true or false');

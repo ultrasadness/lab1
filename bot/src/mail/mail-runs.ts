@@ -292,6 +292,8 @@ export class MailRuns {
         return 'Its Registration is waitlisted: the person is on the Product’s waitlist, with no account yet.';
       case 'awaiting-verification':
         return 'Its Registration is awaiting verification: the form is submitted, and the Product’s mail confirming the address is awaited.';
+      case 'in-takeover':
+        return 'Its Registration is under way: the person is finishing its signup form from their phone, and may have submitted it.';
       case 'handed-off':
         return 'Its Registration is handed off: the person finishes it on their own device.';
       case 'abandoned':

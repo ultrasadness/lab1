@@ -47,6 +47,13 @@ dir=$(awk '{ print $2 }' "$2"); mkdir -p "$OPS_ROOT$dir"; chmod 2770 "$OPS_ROOT$
   *) echo "docker $*" >> "$F/log" ;;
 esac`,
   curl: `[ ! -f "$F/newapi-down" ]`,
+  // tailscale serve as v1.104.5 keeps a Unix socket's target: the Proxy of the port's handler is "unix:/path"
+  // (cmd/tailscale/cli/serve_v2.go, "HTTP over unix socket: h.Proxy is \"unix:/path\" without \"://\"").
+  tailscale: `case "$1 $2" in
+  "serve status") cat "$F/serve" 2>/dev/null || echo '{}' ;;
+  "serve --bg") echo "tailscale $*" >> "$F/log"; printf '{"Web":{"vm.tail1234.ts.net:%s":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "\${3#--https=}" "$4" > "$F/serve" ;;
+  *) exit 2 ;;
+esac`,
 };
 
 let template: string;
@@ -232,6 +239,8 @@ test('a first install puts everything in place, and a second changes nothing', a
       'm',
     ),
   );
+  // The Takeover view, on the tailnet's HTTPS port the config's link names, to the view's socket beside the browser's.
+  assert.match(log, /^tailscale serve --bg --https=8444 unix:\/run\/lab1-browser\/takeover\.sock$/m);
   // Without its tokens and config, the bot isn't started, and the person hears what it waits on.
   assert.doesNotMatch(log, /systemctl (re)?start assistant\.service/);
   assert.match(first.out, /The bot waits on:\n  - the Personal database's checkout: run ops\/install --personal-database/);
@@ -247,7 +256,17 @@ test('a first install puts everything in place, and a second changes nothing', a
   const second = await install(machine);
   assert.equal(second.code, 0, second.out);
   assert.match(second.out, /^Nothing to change\.$/m);
-  assert.equal(machine.log().slice(log.length).match(/^(systemctl (enable|start|restart|daemon-reload)|docker compose .* up|systemd-tmpfiles|apt-get).*$/gm), null, machine.log().slice(log.length));
+  assert.equal(machine.log().slice(log.length).match(/^(systemctl (enable|start|restart|daemon-reload)|docker compose .* up|systemd-tmpfiles|apt-get|tailscale).*$/gm), null, machine.log().slice(log.length));
+});
+
+test("a Takeover link with no port is a problem the install names, and nothing is served", async (t) => {
+  const machine = await vm(t);
+  machine.configure((config) => (config.browser.takeoverUrl = 'https://vm.tail1234.ts.net'));
+  machine.land();
+  const ran = await install(machine);
+  assert.equal(ran.code, 1);
+  assert.match(ran.out, /Problem: browser\.takeoverUrl in config\/assistant\.json needs its port/);
+  assert.doesNotMatch(machine.log(), /^tailscale serve --bg/m);
 });
 
 test('install replaces the vulnerable dedicated Node link and restarts the running bot onto it, and another install keeps the patched one', async (t) => {

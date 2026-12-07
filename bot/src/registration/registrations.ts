@@ -19,7 +19,13 @@
 // - a form that refuses the password gets a new one, and one that refuses `+` the plain address, each in a new vault
 //   item, and the page is filled again under the same Approval, its next fill run filling that field first;
 // - a session lost before any press opens again at page 1; one lost after a press leaves it waiting on the person,
-//   since a new session would press that button again (settled by the person on #56).
+//   since a new session would press that button again (settled by the person on #56);
+// - Take over on a card (#60) has the browser service mint the token of the session's view, and the card becomes the
+//   Takeover's: the link, Continue · no account made and I submitted. Continue sends the page back to a fill run, the
+//   password refilled by reference, and plain code presses under a new *intended* mark, even after a final press; I
+//   submitted leaves it awaiting verification, its window anchored on the submit the browser service saw; neither by
+//   the 24-hour close counts as submitted, and hands it off. Each revokes the token. Stop and Correct wait until the
+//   Takeover ends (settled by the person on #60).
 // Stop, on the status message or a card, writes a mark that the press's own store write checks, ends the fill run, and
 // leaves the Registration *abandoned* with Start again, as does the close of one with nothing final pressed 24 hours
 // after its Approval. Correct before the final press is Stop and a new version; after it, only
@@ -50,6 +56,8 @@ import {
   type Refill,
   type Refused,
   type HandOff,
+  type Takeover,
+  type TakeoverFrom,
   type RegistrationCard,
   type RegistrationChange,
   type RegistrationState,
@@ -98,6 +106,9 @@ import {
   signInProvider,
   stillShowingCard,
   submitTapCard,
+  takeOverPlace,
+  takeoverCard,
+  takeoverLink,
   waitingCard,
   waitingFrom,
   type CardAction,
@@ -146,7 +157,7 @@ const STUCK = ['password-refused', 'plus-refused', 'no-button', 'page-error', 'o
 const ACTIVE: RegistrationState[] = ['filling', 'checking', 'pressing', 'queued'];
 /** The states that hold no session: an outcome, or the Handoff its terms ask for. */
 const ENDED: RegistrationState[] = ['registered', 'waitlisted', 'handed-off', 'abandoned'];
-const EVERY: RegistrationState[] = ['held', 'queued', 'filling', 'checking', 'pressing', 'check-failed', 'at-wall', 'awaiting-verification', ...ENDED];
+const EVERY: RegistrationState[] = ['held', 'queued', 'filling', 'checking', 'pressing', 'check-failed', 'at-wall', 'in-takeover', 'awaiting-verification', ...ENDED];
 
 /** How a fill run ended its page, with the Rules it applied. */
 type Finish = (
@@ -173,6 +184,8 @@ interface FillRun {
   sessionLost: boolean;
   /** The host of a page the session found off its domains, which goes to the person as an amended Walkthrough (#115). */
   offDomain: string | null;
+  /** Whether the latest snapshot showed a password field, which a refill of the password needs. */
+  passwordShown: boolean;
 }
 
 /** Who tapped, and on which message, as an Approval keeps it (ADR 0007). */
@@ -208,6 +221,7 @@ export class Registrations {
   #stoppedCard: (productId: number) => MessagePayload;
   #plainWork: (work: () => Promise<void>) => void;
   #finalPressed: (productId: number) => void;
+  #takeoverSubmitted: (productId: number) => void;
   #clock: Clock;
   #log: Log;
   #filling: FillRun | undefined;
@@ -249,6 +263,8 @@ export class Registrations {
     plainWork(work: () => Promise<void>): void;
     /** Called once a final press leaves a Registration awaiting verification, for the read 10 seconds on (#59). */
     finalPressed(productId: number): void;
+    /** Called once I submitted leaves a Registration awaiting verification (#60), for its mail to be looked for. */
+    takeoverSubmitted(productId: number): void;
     clock: Clock;
     log: Log;
   }) {
@@ -268,6 +284,7 @@ export class Registrations {
     this.#stoppedCard = options.stoppedCard;
     this.#plainWork = options.plainWork;
     this.#finalPressed = options.finalPressed;
+    this.#takeoverSubmitted = options.takeoverSubmitted;
     this.#clock = options.clock;
     this.#log = options.log;
   }
@@ -456,7 +473,18 @@ export class Registrations {
     await this.#show(productId);
 
     const now = this.#store.registration(productId)!;
-    const run: FillRun = { productId, session, keys: fillKeys(w, now.plainAddress), password, refill: new Set(now.refill), buttons: new Map(), finish: null, sessionLost: false, offDomain: null };
+    const run: FillRun = {
+      productId,
+      session,
+      keys: fillKeys(w, now.plainAddress),
+      password,
+      refill: new Set(now.refill),
+      buttons: new Map(),
+      finish: null,
+      sessionLost: false,
+      offDomain: null,
+      passwordShown: false,
+    };
     this.#filling = run;
     let result;
     try {
@@ -556,6 +584,7 @@ export class Registrations {
           const shot = await this.#browser.snapshot(run.session, 'fill-run');
           if (shot.ok) {
             run.buttons = new Map(shot.snapshot.forms.flatMap((f) => f.submits.flatMap((b) => (b.ref ? [[b.ref, b.label] as const] : []))));
+            run.passwordShown = shot.snapshot.forms.some((f) => f.fields.some((x) => x.type === 'password'));
             done = snapshotText(shot);
           }
           answer = shot;
@@ -587,7 +616,10 @@ export class Registrations {
           if (a.secret !== 'password') return refuse('No code is known for this page. Only the password is filled by reference here.');
           if (run.password === undefined) return refuse('The Walkthrough approves no password, so none is filled.');
           answer = await this.#browser.fillSecret(run.session, field, run.password);
-          if (answer.ok) run.refill.delete('password');
+          if (answer.ok) {
+            run.refill.delete('password');
+            run.refill.delete('password-again');
+          }
           done = `Filled ${field} with the password, by reference.`;
           break;
         }
@@ -633,8 +665,11 @@ export class Registrations {
     const rulesApplied = (checked.record as { record: { rulesApplied?: string[] } }).record.rulesApplied ?? [];
     const note = typeof a.note === 'string' && a.note.trim() ? a.note.replace(/\s+/g, ' ').trim().slice(0, 200) : null;
     if (a.result === 'button') {
-      if (run.refill.size > 0) {
-        const what = [...run.refill].map((f) => (f === 'password' ? 'the password field with fill_secret' : 'the email field with its key'));
+      // The password a Takeover's Continue asks for again is refilled only where the page shows a field for it, as a
+      // page the person moved on to may not (#60).
+      const due = [...run.refill].filter((f) => f !== 'password-again' || run.passwordShown);
+      if (due.length > 0) {
+        const what = [...new Set(due.map((f) => (f === 'email' ? 'the email field with its key' : 'the password field with fill_secret')))];
         return `The form refused what it held before: fill ${what.join(' and ')} again first, then name the button.`;
       }
       const label = typeof a.button === 'string' ? run.buttons.get(a.button) : undefined;
@@ -1149,7 +1184,7 @@ export class Registrations {
    * The person tapped a button of a Registration: Stop, Correct or Start again on its status message, or Stop or Correct
    * on the card of an Approval held on Bitwarden. Undefined if it isn't one.
    */
-  tap(customId: string, interaction: TapInteraction): Tapped | undefined {
+  tap(customId: string, interaction: TapInteraction): Tapped | Promise<Tapped> | undefined {
     const ofCard = cardAction(customId);
     if (ofCard) return this.#tapCard(ofCard, interaction);
     const tapped = registrationAction(customId);
@@ -1166,13 +1201,12 @@ export class Registrations {
     switch (action) {
       case 'stop': {
         const stopped = this.#store.stopRegistration(productId, this.#now(), 'stop');
-        if (stopped === 'too-late') return { refused: `Too late to stop: ${r.button ? `“${r.button}”` : 'its final button'} is being pressed, or was, and nothing can be unsent.` };
-        if (stopped === 'stopped-already') return { refused: 'It is stopped already.' };
-        if (stopped === 'over') return { refused: 'It has ended; there is nothing left to stop.' };
+        if (stopped !== 'stopped') return { refused: stopRefused(stopped, r) };
         this.#log('registration.stopped', { productId, by: 'stop', state: r.state });
         return { update: onCard ? this.#stoppedCard(productId) : asEdit(this.#status(productId)), work: () => this.#stopNow(productId) };
       }
       case 'correct': {
+        if (r.state === 'in-takeover') return { refused: IN_TAKEOVER };
         if (r.state === 'handed-off' || r.state === 'abandoned' || (r.stopAt && beforeFinalPress(r))) return { refused: 'There is nothing to correct on it now.' };
         const note = beforeFinalPress(r)
           ? 'This stops the Registration: nothing is submitted, and the new version needs your Approval.'
@@ -1212,6 +1246,7 @@ export class Registrations {
     const at = this.#now();
     // Before the final press, Correct is Stop plus a new version; after it, it fixes only the record (#11).
     const stopped = this.#store.stopRegistration(productId, at, 'correct');
+    if (stopped === 'in-takeover') return { refused: IN_TAKEOVER };
     if (stopped === 'stopped-already') return { refused: 'It was stopped already, so there is nothing to correct. Start again prepares a fresh Walkthrough.' };
     const ofApproved = stopped === 'stopped' ? 'before-final-press' : 'after-final-press';
     const id = this.#store.saveWalkthroughCorrection({ productId, version: r.version, text: said, submittedAt: at, ofApproved });
@@ -1360,6 +1395,8 @@ export class Registrations {
   }
 
   async #sendCard(c: RegistrationCard): Promise<void> {
+    // A Takeover's card is the card tapped, turned in place by the tap's answer, and is never sent on its own (#60).
+    if (c.kind === 'takeover') return;
     let built: CardBuilt | null;
     if (c.kind === 'waiting') built = waitingCard(c, this.#cardInput(c));
     else if (c.kind === 'handoff') built = handoffCard(c, this.#cardInput(c));
@@ -1441,7 +1478,7 @@ export class Registrations {
    * The person tapped a button of one of a Registration's cards: Hand off or Stop on what waits on them, or Done on a
    * Handoff. A card that has ended shrinks to its line.
    */
-  #tapCard(tapped: CardAction, interaction: TapInteraction): Tapped {
+  #tapCard(tapped: CardAction, interaction: TapInteraction): Tapped | Promise<Tapped> {
     const { messageId } = interaction;
     const card = this.#store.registrationCard(tapped.cardId);
     if (!card) return { refused: 'That card is no longer on record.' };
@@ -1463,11 +1500,29 @@ export class Registrations {
     switch (tapped.action) {
       case 'stop': {
         const stopped = this.#store.stopRegistration(productId, at, 'stop');
-        if (stopped === 'too-late') return { refused: `Too late to stop: ${r.button ? `“${r.button}”` : 'its final button'} is being pressed, or was, and nothing can be unsent.` };
-        if (stopped === 'stopped-already') return { refused: 'It is stopped already.' };
-        if (stopped === 'over') return { refused: 'It has ended; there is nothing left to stop.' };
+        if (stopped !== 'stopped') return { refused: stopRefused(stopped, r) };
         this.#log('registration.stopped', { productId, by: 'stop', state: r.state });
         return { update: end('stopped by you; nothing submitted'), work: () => this.#stopNow(productId) };
+      }
+      case 'takeover':
+        return this.#takeOver(card, at);
+      case 'continue':
+      case 'submitted': {
+        const t = r.takeover;
+        if (card.kind !== 'takeover' || r.state !== 'in-takeover' || !t) return { refused: 'No Takeover is going on there.' };
+        if (t.ending) return { refused: `${t.ending.how === 'continue' ? 'Continue' : 'I submitted'} was tapped already, and is being carried out.` };
+        const how = tapped.action === 'continue' ? ('continue' as const) : ('submitted' as const);
+        // The end is kept before the tap is answered; the token is revoked and what the browser service saw is asked
+        // for after, and again on a later pass if it can't be reached.
+        if (!this.#store.saveInTakeover(productId, { takeover: { ...t, ending: { how, at } } })) return { refused: 'It has moved on since: its status message says where it stands.' };
+        this.#log('registration.takeover-ending', { productId, how });
+        return {
+          update: end(how === 'continue' ? `Continue tapped ${shortTime(new Date(at))}: no account made` : `I submitted tapped ${shortTime(new Date(at))}`),
+          work: async () => {
+            await this.#show(productId);
+            await this.#endTakeover(productId);
+          },
+        };
       }
       case 'approve': {
         if (card.kind !== 'amended') return { refused: 'There is nothing to approve on it.' };
@@ -1511,6 +1566,7 @@ export class Registrations {
         };
       }
       case 'handoff': {
+        if (card.kind === 'takeover') return { refused: IN_TAKEOVER };
         if (card.kind === 'handoff' || card.kind === 'amended') return { refused: "That card can't be handed off." };
         const handOff: HandOff =
           card.kind === 'waiting' || card.kind === 'submit-tap'
@@ -1550,6 +1606,7 @@ export class Registrations {
         const due = [...this.#unshown];
         this.#unshown.clear();
         for (const id of due) {
+          await this.#endTakeover(id);
           await this.#tellUncertain(id);
           await this.#show(id);
         }
@@ -1584,8 +1641,10 @@ export class Registrations {
     this.#cancelClose = undefined;
     if (this.#stopped) return;
     const open = this.#store.registrationsIn(CLOSABLE).filter((r) => !r.stopAt);
-    if (open.length === 0) return;
-    const due = Math.min(...open.map((r) => Date.parse(r.approvedAt) + CLOSE_MS));
+    // A Takeover whose end was tapped ends by that, not by the close.
+    const takenOver = this.#store.registrationsIn(['in-takeover']).filter((r) => !r.takeover?.ending);
+    if (open.length + takenOver.length === 0) return;
+    const due = Math.min(...open.map((r) => Date.parse(r.approvedAt) + CLOSE_MS), ...takenOver.map((r) => this.#takeoverClosesAt(r).getTime()));
     this.#cancelClose = this.#clock.at(new Date(due), () => {
       this.#cancelClose = undefined;
       this.#plainWork(() => this.#closeDue());
@@ -1595,6 +1654,15 @@ export class Registrations {
   /** Closes each Registration with nothing final pressed 24 hours after its Approval, as a Stop does, then arms the next. */
   async #closeDue(): Promise<void> {
     const now = this.#clock.now().getTime();
+    for (const r of this.#store.registrationsIn(['in-takeover'])) {
+      if (this.#stopped) return;
+      if (r.takeover?.ending || this.#takeoverClosesAt(r).getTime() > now) continue;
+      try {
+        await this.#closeTakeover(r);
+      } catch (error) {
+        this.#log('registration.close-failed', { productId: r.productId, error: errorText(error) });
+      }
+    }
     for (const r of this.#store.registrationsIn(CLOSABLE)) {
       if (this.#stopped) return;
       if (r.stopAt || Date.parse(r.approvedAt) + CLOSE_MS > now) continue;
@@ -1607,6 +1675,161 @@ export class Registrations {
       }
     }
     this.#armClose();
+  }
+
+  // ---------- The Takeover (#60) ----------
+
+  /**
+   * When a Takeover with neither Continue nor I submitted closes: 24 hours after the Approval, as the wait it started
+   * from would have, or, from awaiting verification, 24 hours after the final press, when that wait hands it off.
+   */
+  #takeoverClosesAt(r: StoredRegistration): Date {
+    if (r.takeover?.fromState === 'awaiting-verification') {
+      const pressed = this.#store.lastPress(r.productId)?.intendedAt ?? r.submittedAt ?? r.approvedAt;
+      return new Date(Date.parse(pressed) + CLOSE_MS);
+    }
+    return new Date(Date.parse(r.approvedAt) + CLOSE_MS);
+  }
+
+  /**
+   * The person tapped Take over (#60). The browser service mints the token of the session's view, and only then is the
+   * Takeover kept and the card turned into its own: the link, Continue · no account made and I submitted. The tap waits
+   * for the mint, at most 2 s, since Discord takes a tap's answer for 3 s. Asked again of a Takeover going on, as from
+   * a card Discord didn't turn, it answers the same link.
+   */
+  async #takeOver(card: RegistrationCard, at: string): Promise<Tapped> {
+    const { productId } = card;
+    const r = this.#store.registration(productId)!;
+    let from: { state: TakeoverFrom; text: string } | null = null;
+    if ((card.kind === 'waiting' || card.kind === 'submit-tap') && (r.state === 'at-wall' || r.state === 'check-failed') && takeOverPlace(card.waitsOn)) {
+      from = { state: r.state, text: waitingFrom(card.waitsOn, card.page) };
+    } else if (card.kind === 'still-showing' && r.state === 'awaiting-verification' && !this.#store.verification(productId)) {
+      from = { state: 'awaiting-verification', text: `the form still showing 10 seconds after “${card.button}” was pressed` };
+    } else if (card.kind !== 'takeover' || r.state !== 'in-takeover' || r.takeover?.ending) {
+      return { refused: "That can't be taken over: its status message says where it stands." };
+    }
+    const session = r.sessionId;
+    if (!session) return { refused: 'Its browser session is closed, so there is nothing to take over. Hand off gives you the steps instead.' };
+    let minted;
+    try {
+      minted = await this.#browser.takeOver(session);
+    } catch (error) {
+      this.#log('registration.takeover-unminted', { productId, error: errorText(error) });
+      // The service may still mint it once it gets there: the token, which no link holds, is given back, and nobody
+      // drives, unless a Takeover kept meanwhile holds it.
+      this.#plainWork(async () => {
+        if (this.#store.registration(productId)?.state !== 'in-takeover') await this.#browser.endTakeover(session).catch(() => {});
+      });
+      return { refused: "The browser service didn't open the view in time. Try again, or use Hand off." };
+    }
+    if (!minted.ok) {
+      this.#log('registration.takeover-unminted', { productId, kind: minted.error.kind });
+      if (!gone(minted.error.kind)) return { refused: `The browser service didn't open the view (${minted.error.kind}). Try again, or use Hand off.` };
+      // A session gone before the final press is lost as any other is: it opens again, or waits on the person (#56).
+      if (r.state === 'at-wall' || r.state === 'check-failed') {
+        this.#plainWork(async () => {
+          await this.#sessionLost(this.#store.registration(productId)!);
+          // One queued again waits in the lane for a session.
+          this.#fillsDue();
+        });
+      }
+      return { refused: 'Its browser session is gone, so there is nothing to take over.' };
+    }
+    if (from) {
+      const takeover: Takeover = { at, from: from.text, fromState: from.state, card: card.id };
+      // Kept before the link goes out (CODING_STANDARDS.md). A tap that lost a race to another Take over of the same
+      // card shares its token, and answers its link; one that moved on otherwise gives its token back.
+      if (this.#store.takeOverRegistration(productId, takeover)) {
+        this.#log('registration.taken-over', { productId, from: from.state, page: r.page });
+        // Its close comes 24 hours after the Approval, or after the final press for one taken over from the notice,
+        // which no timer armed yet waits for.
+        this.#armClose();
+      } else {
+        const now = this.#store.registration(productId)!;
+        if (now.state !== 'in-takeover' || now.takeover?.card !== card.id || now.takeover.ending) {
+          // Given back after the tap is answered, which waits on nothing but the mint.
+          this.#plainWork(async () => void (await this.#browser.endTakeover(session).catch(() => {})));
+          return { refused: 'It has moved on since: its status message says where it stands.' };
+        }
+      }
+    }
+    const turned = this.#store.registrationCard(card.id) as RegistrationCard & { kind: 'takeover' };
+    const now = this.#store.registration(productId)!;
+    const built = takeoverCard(turned, { ...this.#cardInput(turned), link: takeoverLink(this.#config.browser.takeoverUrl, minted.token), closesAt: this.#takeoverClosesAt(now) });
+    return { update: this.#needsYou.card(built.heading, built.body, { buttons: built.buttons }), work: () => this.#show(productId) };
+  }
+
+  /**
+   * Carries out the end of a Takeover the person tapped, once the browser service has revoked its token and said what
+   * it saw. Continue means no account was made, even after a press: the page goes back to a fill run, which refills
+   * the password by reference before it names a button, and plain code presses under a new *intended* mark. I
+   * submitted leaves it awaiting verification, anchored on the last form the person submitted in the view, or on the
+   * Takeover's start if the service saw none, whose verification then goes to the person. A service that can't be
+   * reached leaves it for a later pass.
+   */
+  async #endTakeover(productId: number): Promise<void> {
+    const r = this.#store.registration(productId);
+    const t = r?.takeover;
+    if (!r || r.state !== 'in-takeover' || !t?.ending) return;
+    let submits: string[] = [];
+    if (r.sessionId) {
+      let answer;
+      try {
+        answer = await this.#browser.endTakeover(r.sessionId);
+      } catch (error) {
+        this.#log('registration.takeover-unended', { productId, error: errorText(error) });
+        this.#tryAgainLater(productId);
+        return;
+      }
+      // A session gone took its token with it, and nothing it saw is left to ask for.
+      if (!answer.ok && !gone(answer.error.kind)) {
+        this.#log('registration.takeover-unended', { productId, kind: answer.error.kind });
+        this.#tryAgainLater(productId);
+        return;
+      }
+      if (answer.ok) submits = answer.submits;
+    }
+    const { how, at } = t.ending;
+    const { ending: _, ...rest } = t;
+    if (how === 'continue') {
+      const w = this.#walkthrough(r);
+      const refill: Refill[] = hasPasswordField(w) ? [...new Set<Refill>([...r.refill, 'password-again'])] : r.refill;
+      const ended: Takeover = { ...rest, ended: { how, at } };
+      if (!this.#store.saveInTakeover(productId, { state: 'filling', fillRuns: 0, refill, waitsOn: null, submittedAt: null, uncertain: null, stillCheck: null, submitTap: null, takeover: ended })) return;
+      this.#log('registration.takeover-ended', { productId, how, page: r.page });
+      await this.#show(productId);
+      this.#fillsDue();
+      return;
+    }
+    // I submitted moves on as the Walkthrough's "what happens on submit" says, as a final press does (settled by the
+    // person on #60).
+    const state = ({ 'verification-email': 'awaiting-verification', waitlist: 'waitlisted', 'logged-in': 'registered' } as const)[this.#walkthrough(r).onSubmit];
+    const outcome = state !== 'awaiting-verification';
+    const ended: Takeover = { ...rest, ended: { how, at, submittedAt: submits.at(-1) ?? null, submits } };
+    const change = { state, submittedAt: submits.at(-1) ?? t.at, refill: [], waitsOn: null, stillCheck: null, submitTap: null, takeover: ended, ...(outcome ? { endedAt: this.#now() } : {}) };
+    if (!this.#store.saveInTakeover(productId, change)) return;
+    this.#passwords.delete(productId);
+    this.#log('registration.takeover-ended', { productId, how, page: r.page, submittedAt: submits.at(-1) ?? null, state });
+    // The session closes at the outcome (ADR 0006); one awaiting verification keeps it for the code or link.
+    if (outcome && r.sessionId) await this.#close(productId, r.sessionId);
+    await this.#show(productId);
+    if (!outcome) this.#takeoverSubmitted(productId);
+  }
+
+  /** A Takeover that ended with neither Continue nor I submitted by its 24-hour close: it counts as submitted, and is handed off. */
+  async #closeTakeover(r: StoredRegistration): Promise<void> {
+    const t = r.takeover!;
+    const at = this.#now();
+    const wall = r.waitsOn?.kind === 'wall' ? r.waitsOn.wall : null;
+    // A verification mail that comes later moves it on, as one handed off for want of one does (#58, settled by the
+    // person on #60).
+    const change = { submittedAt: r.submittedAt ?? t.at, handedOffAt: at, takeover: { ...t, ended: { how: 'closed' as const, at } } };
+    if (!this.#store.handOffRegistration(r.productId, ['in-takeover'], { at, from: t.from, wall, submitted: true, takeover: true }, change)) return;
+    this.#passwords.delete(r.productId);
+    this.#log('registration.handed-off', { productId: r.productId, why: `the Takeover at ${t.from} ended with neither Continue nor I submitted` });
+    // The session's close takes its token with it.
+    if (r.sessionId) await this.#close(r.productId, r.sessionId);
+    await this.#show(r.productId);
   }
 
   /**
@@ -1646,6 +1869,7 @@ export class Registrations {
     for (const r of this.#store.registrationsIn(EVERY)) {
       try {
         if (r.stopAt && beforeFinalPress(r) && !ACTIVE.includes(r.state)) await this.#abandon(r.productId);
+        await this.#endTakeover(r.productId);
         await this.#tellUncertain(r.productId);
         await this.#show(r.productId);
       } catch (error) {
@@ -1714,6 +1938,23 @@ const offDomainWait = (host: string): CheckWait => ({
 
 /** Whether a Registration waits for its amended Walkthrough to be prepared. */
 const amendedDue = (r: StoredRegistration) => r.waitsOn?.kind === 'check' && r.waitsOn.amended === 'due';
+
+/** Why a Stop does nothing, by what the store answered it. */
+function stopRefused(stopped: 'stopped-already' | 'too-late' | 'over' | 'in-takeover', r: StoredRegistration): string {
+  switch (stopped) {
+    case 'in-takeover':
+      return IN_TAKEOVER;
+    case 'too-late':
+      return `Too late to stop: ${r.button ? `“${r.button}”` : 'its final button'} is being pressed, or was, and nothing can be unsent.`;
+    case 'stopped-already':
+      return 'It is stopped already.';
+    case 'over':
+      return 'It has ended; there is nothing left to stop.';
+  }
+}
+
+/** Why Stop, Correct and Hand off wait while the person holds a Takeover (settled by the person on #60). */
+const IN_TAKEOVER = 'A Takeover is going on: end it first with Continue · no account made or I submitted, on its card in #needs-you.';
 
 /** What a fill run is told once its page is off the session's domains. */
 const OFF_DOMAIN = "The page is off the Walkthrough's domains, so it goes to the person now. Reply with one short line and stop.";

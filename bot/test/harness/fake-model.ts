@@ -302,7 +302,7 @@ export class FakeModelProvider {
    * empty list ends the run with no finish. By default, each key of the Walkthrough goes into the field with its label,
    * one a turn, then a second snapshot, then finish with the form's first button.
    */
-  fill: (run: SeenRun, snapshot: string) => FillTurn[] = (run, snapshot) => plainFill(run.prompt, snapshot);
+  fill: (run: SeenRun, snapshot: string) => FillTurn[] = (run, snapshot) => plainFill(run.prompt, snapshot, run.fillReplies);
   /** While true, the provider takes the first request of each fill run and never answers it. */
   holdFills = false;
   /** What the model records for a Launch; `'omit'` leaves it unjudged. */
@@ -774,12 +774,15 @@ export function shownIn(snapshot: string): { fields: { ref: string; type: string
 
 /**
  * What a model that follows its Walkthrough does with a snapshot: each key goes into the field with its label that
- * isn't filled yet, then one more snapshot; once nothing is left to fill, finish with the form's first button.
+ * isn't filled yet, then one more snapshot; once nothing is left to fill, finish with the form's first button. A field
+ * filled with `[person]` is left as it is, unless the message says to fill it again. Given the run's replies so far, it also fills the password again when the
+ * message says to, as the run's instructions ask, once in the run (`pi/extension/fill.ts`).
  */
-export function plainFill(prompt: string, snapshot: string): FillTurn[] {
+export function plainFill(prompt: string, snapshot: string, replies?: { tool: string; reply: string }[]): FillTurn[] {
   const { fields, buttons } = shownIn(snapshot);
+  const again = replies !== undefined && /fill the password field again|fill it again with fill_secret/.test(prompt) && !replies.some((r) => r.tool === 'fill_secret' && /^Filled/.test(r.reply));
   const steps = fillKeysIn(prompt).flatMap((k): FillStep[] => {
-    const field = fields.find((f) => f.label === k.label && !f.filled);
+    const field = fields.find((f) => f.label === k.label && (!f.filled || (again && k.action === 'fill_secret')));
     if (!field) return [];
     if (k.action === 'fill_secret') return [{ tool: 'fill_secret', args: { field: field.ref, secret: 'password' } }];
     return [{ tool: k.action as 'fill' | 'choose', args: { field: field.ref, key: k.key } }];

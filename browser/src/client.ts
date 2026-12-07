@@ -18,6 +18,8 @@ import type {
   SessionOpen,
   SessionOutcome,
   SessionSnapshot,
+  Takeover,
+  TakeoverEnd,
 } from './api.ts';
 
 export class BrowserClient {
@@ -69,6 +71,16 @@ export class BrowserClient {
   /** Adds a domain to the session's, on which its actions may then act. */
   addDomain(session: string, domain: string): Promise<SessionOutcome> {
     return this.session('/session/domains', { session, domain } satisfies SessionDomain);
+  }
+
+  /** The person takes over: they drive, and the session's view has a token, the one it had if it had one (#60). */
+  takeOver(session: string): Promise<SessionOutcome<Takeover>> {
+    return this.session('/session/takeover', { session });
+  }
+
+  /** Ends the Takeover: its token is removed and an open view drops; the answer is the last submit seen in it. */
+  endTakeover(session: string): Promise<SessionOutcome<TakeoverEnd>> {
+    return this.session('/session/takeover/end', { session });
   }
 
   // The fixed actions a fill run may use, through the bot.

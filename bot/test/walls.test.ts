@@ -33,7 +33,7 @@ async function atWall(t: { after(fn: () => Promise<void>): void }, finished: Rec
   return world;
 }
 
-test('a bot check gets a card in #needs-you with Hand off beside Stop, and the store logs it beside the wall the read predicted', async (t) => {
+test('a bot check gets a card in #needs-you with Take over, then Hand off, beside Stop, and the store logs it beside the wall the read predicted', async (t) => {
   const world = await atWall(t, { wall: 'bot-check', note: 'a Turnstile box sits above the button' }, codemind({ botCheck: 'Turnstile' }));
 
   const [card, ...more] = laterCards(world);
@@ -42,7 +42,7 @@ test('a bot check gets a card in #needs-you with Hand off beside Stop, and the s
   assert.match(card!.text, /^<@\d+> \*\*At a wall · Codemind\*\*/);
   assert.match(card!.text, /stopped at a bot check on page 1 of its signup form, and nothing was submitted/);
   assert.match(card!.text, /```\na Turnstile box sits above the button\n```/, "the fill run's note, in a code block");
-  assert.deepEqual(card!.buttons.map((b) => b.label), ['Hand off', 'Stop'], 'Take over comes with #60');
+  assert.deepEqual(card!.buttons.map((b) => b.label), ['Take over', 'Hand off', 'Stop'], 'Take over first, as #10 routes a bot check');
   assert.deepEqual(presses(world), []);
   assert.equal(world.browser.openSessions.length, 1, 'its session waits for the person');
   assert.deepEqual(tags(world), ['Needs you']);
@@ -53,17 +53,17 @@ test('a bot check gets a card in #needs-you with Hand off beside Stop, and the s
   );
 });
 
-test('a phone check, a blocked site, a Google-only sign-in and a stuck fill run each get Hand off beside Stop', async (t) => {
-  for (const [name, finished, says] of [
-    ['a phone check', { wall: 'phone' }, /stopped at a phone check on page 1/],
-    ['a blocked site', { wall: 'blocked', note: 'Access denied' }, /stopped at a site that refuses the Assistant's browser on page 1/],
-    ['a stuck fill run', { result: 'stuck', reason: 'no-button' }, /^<@\d+> \*\*Stuck · Codemind\*\*[\s\S]*the page shows no button to press/],
+test("a phone check, a blocked site, a Google-only sign-in and a stuck fill run each get their route beside Stop, as #10 orders it", async (t) => {
+  for (const [name, finished, says, route] of [
+    ['a phone check', { wall: 'phone' }, /stopped at a phone check on page 1/, ['Hand off', 'Take over', 'Stop']],
+    ['a blocked site', { wall: 'blocked', note: 'Access denied' }, /stopped at a site that refuses the Assistant's browser on page 1/, ['Hand off', 'Stop']],
+    ['a stuck fill run', { result: 'stuck', reason: 'no-button' }, /^<@\d+> \*\*Stuck · Codemind\*\*[\s\S]*the page shows no button to press/, ['Take over', 'Hand off', 'Stop']],
   ] as const) {
     await t.test(name, async (t) => {
       const world = await atWall(t, finished);
       const [card] = laterCards(world);
       assert.match(card!.text, says);
-      assert.deepEqual(card!.buttons.map((b) => b.label), ['Hand off', 'Stop']);
+      assert.deepEqual(card!.buttons.map((b) => b.label), route);
       assert.deepEqual(presses(world), []);
     });
   }
@@ -154,7 +154,7 @@ test('Hand off hands it to the person: its session closes, a Handoff card gives 
   assert.deepEqual(presses(world), [], 'nothing was ever pressed');
 });
 
-test('a required field nobody approved beside a password the page changed, and a press refused for a disabled button, each get Hand off beside Stop, and Stop on the card ends it', async (t) => {
+test('a required field nobody approved beside a password the page changed, and a press refused for a disabled button, each get Take over and Hand off beside Stop, and Stop on the card ends it', async (t) => {
   await t.test('a required field nobody approved beside a password the page changed', async (t) => {
     // The page asks for a company the Walkthrough leaves empty, now required, and cuts the password it was given: only
     // the person can answer the password, so the page gets Hand off, not an amended Walkthrough (#115).
@@ -165,7 +165,7 @@ test('a required field nobody approved beside a password the page changed, and a
 
     const [card] = laterCards(world);
     assert.match(card!.text, /^<@\d+> \*\*A page check failed · Codemind\*\*\nPage 1 doesn't match the Walkthrough, so the Assistant didn't press its button: unapproved-value on “Password”; invalid \(valueMissing\) on “Company”\. Nothing was submitted\./);
-    assert.deepEqual(card!.buttons.map((b) => b.label), ['Hand off', 'Stop']);
+    assert.deepEqual(card!.buttons.map((b) => b.label), ['Take over', 'Hand off', 'Stop']);
     assert.deepEqual(world.model.amendmentRuns, []);
 
     const reply = await tapCard(world, 1, 'Stop');
@@ -185,7 +185,7 @@ test('a required field nobody approved beside a password the page changed, and a
     const [card] = laterCards(world);
     // The browser service refused the press itself: a stuck card, since the page may match the Walkthrough.
     assert.match(card!.text, /^<@\d+> \*\*Stuck · Codemind\*\*\nThe Assistant couldn't press \*\*Create account\*\* on page 1: not-pressable: b1 is disabled\. Nothing was submitted\./);
-    assert.deepEqual(card!.buttons.map((b) => b.label), ['Hand off', 'Stop']);
+    assert.deepEqual(card!.buttons.map((b) => b.label), ['Take over', 'Hand off', 'Stop']);
 
     // Stop on the status message ends it just the same, and the card shrinks to say so.
     await tapStatus(world, 'Stop');
@@ -303,7 +303,7 @@ test('a Registration with nothing final pressed 24 hours after its Approval clos
   });
 });
 
-test('a final press whose form still shows 10 seconds on gets a notice with Hand off, and nothing changes by itself', async (t) => {
+test('a final press whose form still shows 10 seconds on gets a notice with Take over and Hand off, and nothing changes by itself', async (t) => {
   const world = await walkthroughPut(t, WITH_PASSWORD);
   await approve(world);
   await world.assistant.whenIdle();
@@ -315,7 +315,7 @@ test('a final press whose form still shows 10 seconds on gets a notice with Hand
   assert.equal(more.length, 0);
   assert.deepEqual(notice!.mentions, [PERSON]);
   assert.match(notice!.text, /^<@\d+> \*\*Still showing\? · Codemind\*\*\nThe form is still showing after \*\*Create account\*\* was pressed; it may have been rejected\./);
-  assert.deepEqual(notice!.buttons.map((b) => b.label), ['Hand off'], 'Take over comes with #60');
+  assert.deepEqual(notice!.buttons.map((b) => b.label), ['Take over', 'Hand off'], 'as #10 names them');
   assert.match(standing(world), /awaiting verification$/, 'its state is unchanged');
   assert.equal(world.browser.openSessions.length, 1);
 
@@ -369,7 +369,7 @@ test("each rule a later page fails goes to its route: a box ticked by the page t
   }
 });
 
-test('a Submit tap whose screenshot is too large to post, or can’t be taken, gets Hand off beside Stop alone', async (t) => {
+test('a Submit tap whose screenshot is too large to post, or can’t be taken, gets Hand off beside Stop alone, with no Take over, as #59 left its route', async (t) => {
   for (const [name, before, why] of [
     ['too large', (w: World) => (w.browser.screenshotPng = Buffer.alloc(9 * 1024 * 1024)), /^its screenshot is 9437184 bytes$/],
     ["can't be taken", (w: World) => w.browser.timeOut('/plain-code/screenshot'), /^timeout$/],
@@ -398,7 +398,7 @@ test('a card Discord refuses is sent again 5 minutes on, and one whose answer ne
     assert.equal(logged(world, 'registration.card-unposted').length, 1);
 
     await world.advanceTo('2026-10-12T08:05:00Z');
-    assert.deepEqual(laterCards(world).map((c) => c.buttons.map((b) => b.label)), [['Hand off', 'Stop']]);
+    assert.deepEqual(laterCards(world).map((c) => c.buttons.map((b) => b.label)), [['Hand off', 'Take over', 'Stop']]);
   });
 
   await t.test('answer lost', async (t) => {
@@ -514,14 +514,14 @@ test('a page that changes while its Submit is being pressed is refused by the br
   assert.match(laterCards(world).at(-1)!.text, /^<@\d+> \*\*Submit\? · Codemind\*\*/);
 });
 
-test('a password the page changed after its fill gets Hand off beside Stop, never a Submit tap, since the screenshot masks it', async (t) => {
+test('a password the page changed after its fill gets Take over and Hand off beside Stop, never a Submit tap, since the screenshot masks it', async (t) => {
   const world = await walkthroughPut(t, codemind({ rewrites: { password: (value) => value.slice(0, 8) } }));
   await approve(world);
   await world.assistant.whenIdle();
 
   const [card] = laterCards(world);
   assert.match(card!.text, /^<@\d+> \*\*A page check failed · Codemind\*\*\nPage 1 doesn't match the Walkthrough, so the Assistant didn't press its button: unapproved-value on “Password”/);
-  assert.deepEqual(card!.buttons.map((b) => b.label), ['Hand off', 'Stop']);
+  assert.deepEqual(card!.buttons.map((b) => b.label), ['Take over', 'Hand off', 'Stop']);
   assert.deepEqual(world.browser.screenshots, []);
 });
 

@@ -19,6 +19,7 @@
 #   - the systemd units in ops/systemd, and the browser service's socket folder at each boot;
 #   - Claude Code's and Codex's settings that keep coding sessions out of the credentials (ops/coding-sessions);
 #   - the firewall, and then the compose project of Pi and the browser (compose.yaml);
+#   - the Takeover view on the tailnet: `tailscale serve` on browser.takeoverUrl's port, to the view's socket (#60);
 #   - the bot, started once every token it reads is in place.
 #
 # Until #72 brings `ops/upgrade`, `--deploy` is how a commit reaches the running Assistant (settled on #71): it takes
@@ -409,6 +410,21 @@ compose() {
 running=$(compose ps --status running --services 2>/dev/null | sort | tr '\n' ' ' || true)
 if $deploy || [ "$running" != 'browser pi ' ]; then
   change 'build and start the compose project: Pi and the browser' compose up --detach --build --quiet-pull
+fi
+
+# The Takeover view (#60): the browser service serves it on a socket beside its own, and `tailscale serve` passes the
+# tailnet's HTTPS on its own port there, so only the tailnet reaches it, and its link always carries https://.
+# tailscaled keeps the setting across restarts and reboots.
+takeover_port=$(config browser.takeoverUrl | sed -n 's|^https://[^/:]*:\([0-9]*\)$|\1|p')
+takeover_socket=${socket_dir#"$root"}/takeover.sock
+if [ -z "$takeover_port" ]; then
+  problem "browser.takeoverUrl in config/assistant.json needs its port, as https://<this machine's tailnet name>:8444"
+elif ! command -v tailscale > /dev/null; then
+  problem "tailscale isn't installed, and the Takeover view is reachable only through tailscale serve"
+elif ! tailscale serve status --json 2>/dev/null | "$node" -e 'const [port, socket] = process.argv.slice(1);
+    const web = JSON.parse(require("fs").readFileSync(0, "utf8") || "{}").Web ?? {};
+    process.exit(Object.entries(web).some(([host, w]) => host.endsWith(":" + port) && String(w?.Handlers?.["/"]?.Proxy ?? "").endsWith(socket)) ? 0 : 1)' "$takeover_port" "$takeover_socket"; then
+  change "serve the Takeover view on the tailnet's HTTPS port $takeover_port" tailscale serve --bg --https="$takeover_port" "unix:$takeover_socket"
 fi
 
 # The bot starts once its config is usable, every token it reads is in place, and its Personal database is checked

@@ -53,7 +53,11 @@ Run everything from the main checkout of lab1, on `main`:
   `main` checked out once the deploy key works;
 - the units in `ops/systemd/`, and the browser service's socket folder, `/run/lab1-browser`, made again at each boot;
 - the coding sessions' settings;
-- the firewall, then the compose project, then the bot.
+- the firewall, then the compose project;
+- the Takeover view on the tailnet (#60): `tailscale serve` on the HTTPS port `browser.takeoverUrl` names, passed to
+  the view's socket beside the browser service's, `/run/lab1-browser/takeover.sock`, which tailscaled keeps across
+  reboots;
+- then the bot.
 
 Without `--dry-run`, `ops/install` runs only what `main` holds, since coding sessions work in the checkout it runs
 from: while `ops/` there differs from `main`, it refuses and names what differs (settled on #71).
@@ -257,7 +261,8 @@ folders.
 system's commands and of every outside service, and dummy tokens only:
 
 - `install.test.ts` installs twice, and checks the second run changes nothing; it also covers the dry run, the
-  Personal database through a fake GitHub that lets in only the deploy keys added, `--deploy`, the unit files as
+  Personal database through a fake GitHub that lets in only the deploy keys added, `--deploy`, the Takeover view's
+  `tailscale serve`, through a fake `tailscale` that keeps a Unix socket's target as v1.104.5 does, the unit files as
   `systemd-analyze verify` reads them, and that `ops/install` makes no change where bash ignores `set -e`;
 - `token.test.ts` types each kind of token, including one under a terminal that would echo it, and checks what is
   written and restarted;

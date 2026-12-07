@@ -70,6 +70,7 @@ const routes: Record<string, Route> = {
   'acme.test/session/shot': page('session/shot.html'),
   'accounts.authvendor.test/session/steps': page('session/steps.html'),
   'acme.test/session/review': page('session/review.html'),
+  'acme.test/session/takeover': page('session/takeover.html'),
 };
 
 http

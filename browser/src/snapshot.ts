@@ -5,9 +5,12 @@
 // its helpers, such as shown(), have copies in the other functions that run in a page (walls.ts).
 import type { Field, Form, Link, Snapshot, SubmitControl } from './api.ts';
 
-/** What a session hands in: the elements it filled, each fill's with its mark, and the latest snapshot's field refs. */
+/**
+ * What a session hands in: the elements it filled, each fill's with its mark and whether the person filled it in a
+ * Takeover (#60), and the latest snapshot's field refs.
+ */
 export interface SessionView {
-  fills: { elements: Element[]; mark: string }[];
+  fills: { elements: Element[]; mark: string; person?: boolean }[];
   refs: Element[][];
   /** The submit control plain code asks about, or null. */
   button: Element | null;
@@ -36,7 +39,10 @@ export interface ButtonState {
   /** The form it submits, as an index into the snapshot's forms, or -1. */
   form: number;
   onlySubmit: boolean;
-  /** Whether each of the session's fills is in that form, or no longer shown, as an earlier step's (#55). */
+  /**
+   * Whether each of the session's fills is in that form, or no longer shown, as an earlier step's (#55). A field the
+   * person filled in a Takeover counts as in it wherever it is (#60): only the service's own fills are held to a form.
+   */
   fillsInForm: boolean[];
   /** Each control of the form that fails its validity, hidden ones included, as form.checkValidity() judges. */
   invalid: { label: string; ref: number; validity: string }[];
@@ -337,7 +343,7 @@ export function takeSnapshot(session: SessionView | null): PageView {
         const submits = shownSubmitsOf(form);
         return submits.length === 1 && submits[0] === target;
       })() : false,
-      fillsInForm: session.fills.map((f) => f.elements.every(inForm) || !f.elements.some(fieldShown)),
+      fillsInForm: session.fills.map((f) => Boolean(f.person) || f.elements.every(inForm) || !f.elements.some(fieldShown)),
       invalid,
     };
   }

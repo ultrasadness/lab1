@@ -87,15 +87,27 @@ export function registrationFileOf(store: Store, productId: number, change: stri
     }
     for (const ended of r.history) dated.push({ at: ended.endedAt, line: `${fullTime(new Date(ended.endedAt))} · **abandoned**: ${plain(ended.endNote)}` });
     const address = r.plainAddress ? walkthrough.identity.plainAddress : walkthrough.identity.plusAddress;
-    if (r.submittedAt) {
+    // A form the person submitted in a Takeover (#60), by I submitted or by a Takeover that ended with neither button,
+    // unless plain code's final press came before it, which stays the submit.
+    const how = r.takeover?.ended?.how;
+    const byTakeover = how === 'submitted' || (how === 'closed' && r.takeover!.fromState !== 'awaiting-verification') ? r.takeover : null;
+    if (r.submittedAt && byTakeover) {
+      const seen = byTakeover.ended!.how === 'submitted' && !byTakeover.ended!.submittedAt && byTakeover.fromState !== 'awaiting-verification' ? " · the browser didn't see a form submitted" : '';
+      dated.push({ at: r.submittedAt, line: `${fullTime(new Date(r.submittedAt))} · submitted by you in a Takeover at ${plain(byTakeover.from)}, as ${address}${seen}` });
+    } else if (r.submittedAt) {
       const uncertain = r.uncertain ? ` · it isn't known whether the press went through (${plain(r.uncertain)}), so it counts as pressed` : '';
       dated.push({
         at: r.submittedAt,
         line: `${fullTime(new Date(r.submittedAt))} · submitted: pressed "${plain(r.button ?? 'its button')}" on ${walkthrough.signupHost}, as ${address}${uncertain}`,
       });
     }
-    if (r.handedOffAt) dated.push({ at: r.handedOffAt, line: `${fullTime(new Date(r.handedOffAt))} · **handed off**: submitted; no verification mail yet` });
-    if (r.handOff) dated.push({ at: r.handOff.at, line: `${fullTime(new Date(r.handOff.at))} · **handed off** by you, at ${plain(r.handOff.from)}` });
+    // A Takeover's close keeps the time too, so that a later mail moves it on, and its own line says it (#60).
+    if (r.handedOffAt && !r.handOff?.takeover) dated.push({ at: r.handedOffAt, line: `${fullTime(new Date(r.handedOffAt))} · **handed off**: submitted; no verification mail yet` });
+    if (r.handOff?.takeover) {
+      dated.push({ at: r.handOff.at, line: `${fullTime(new Date(r.handOff.at))} · **handed off**: your Takeover at ${plain(r.handOff.from)} ended with neither Continue nor I submitted` });
+    } else if (r.handOff) {
+      dated.push({ at: r.handOff.at, line: `${fullTime(new Date(r.handOff.at))} · **handed off** by you, at ${plain(r.handOff.from)}` });
+    }
     // Each Submit tap is an Approval of one page as its screenshot showed it (#59, ADR 0007).
     for (const a of store.submitTapApprovals(productId)) {
       dated.push({ at: a.approvedAt, line: `${fullTime(new Date(a.approvedAt))} · Submit tapped: you approved a page as its screenshot showed it (fingerprint ${a.versionHash.slice(0, 12)})` });

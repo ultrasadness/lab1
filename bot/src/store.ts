@@ -391,6 +391,8 @@ export interface Approval {
  * - `queued`: it waits for one of the 5 sessions; `filling`: a fill run fills page `page`; `checking` and `pressing`:
  *   plain code checks that page and presses its button;
  * - `check-failed` and `at-wall`: it waits on the person, as `waitsOn` says;
+ * - `in-takeover`: the person drives its session from their phone (#60), from a wait, or from awaiting verification
+ *   once the form still showed after the final press, until Continue, I submitted or the 24-hour close, as `takeover` says;
  * - `awaiting-verification`: the final button is pressed, and the Product's verification mail is waited for;
  * - `registered`, `waitlisted`, `handed-off`, `abandoned`: its outcome.
  */
@@ -402,6 +404,7 @@ export type RegistrationState =
   | 'pressing'
   | 'check-failed'
   | 'at-wall'
+  | 'in-takeover'
   | 'awaiting-verification'
   | 'registered'
   | 'waitlisted'
@@ -537,8 +540,9 @@ export interface StoredRegistration {
   /** How each earlier Approval of it ended, oldest first, before Start again's Approval started it again. */
   history: { version: number; endedAt: string; endNote: string }[];
   /**
-   * When it was handed off for want of a verification mail 24 hours after its final press (#58). Kept once a later
-   * mail makes it *registered*, so that `registration.md` still says it.
+   * When it was handed off for want of a verification mail 24 hours after its final press (#58), or as its Takeover
+   * closed with neither Continue nor I submitted (#60): either way a verification mail that comes later moves it on.
+   * Kept once a later mail makes it *registered*, so that `registration.md` still says it.
    */
   handedOffAt: string | null;
   /** When the person tapped Hand off on one of its cards (#59), from what, and whether its final button was pressed then. */
@@ -550,6 +554,32 @@ export interface StoredRegistration {
   stillCheck: 'due' | 'done' | null;
   /** The person's Submit on a Submit tap, which plain code is to press on the page it approved (#59), until it does. */
   submitTap: SubmitTap | null;
+  /** Its latest Takeover under this Approval (#60), from Take over on, and how it ended once it has. */
+  takeover: Takeover | null;
+}
+
+/** The states a Takeover starts from (#60): a wait on the person before the final press, or awaiting verification after it. */
+export type TakeoverFrom = 'at-wall' | 'check-failed' | 'awaiting-verification';
+
+/** The person taking over a Registration's session from their phone (#60). */
+export interface Takeover {
+  at: string;
+  /** What it was taken over from, as a card says it: "a bot check on page 1". */
+  from: string;
+  fromState: TakeoverFrom;
+  /** The card the person tapped Take over on, which became the Takeover's own. */
+  card: number;
+  /**
+   * The end the person tapped, kept before the tap is answered, until the browser service has revoked the token and
+   * answered what it saw, which a later pass asks again for if it can't be reached.
+   */
+  ending?: { how: 'continue' | 'submitted'; at: string };
+  /**
+   * How it ended: Continue, which says no account was made; I submitted; or neither by the 24-hour close, which counts
+   * as submitted. With I submitted, each form the person submitted in it as the browser service saw it, oldest first,
+   * and the last of them, or null with none.
+   */
+  ended?: { how: 'continue' | 'submitted' | 'closed'; at: string; submittedAt?: string | null; submits?: string[] };
 }
 
 /**
@@ -575,6 +605,8 @@ export interface HandOff {
   wall: string | null;
   /** Whether its final button was pressed, or counts as pressed, so that the account may exist. */
   submitted: boolean;
+  /** Whether a Takeover that ended with neither Continue nor I submitted handed it off (#60), rather than the person. */
+  takeover?: true;
 }
 
 /**
@@ -585,14 +617,17 @@ export interface HandOff {
  * - `handoff`: the rest of it given to the person, and why;
  * - `still-showing`: the same form still showing 10 seconds after its final press, which may have been rejected;
  * - `amended`: an amended Walkthrough of what a page newly asks for (#115), showing the version `amendment`, which an
- *   Edit moves on.
+ *   Edit moves on;
+ * - `takeover`: the card the person tapped Take over on, turned into the Takeover's (#60): the link to the view, with
+ *   Continue and I submitted.
  */
 export type CardAbout =
   | { kind: 'waiting'; page: number; waitsOn: WaitsOn }
   | { kind: 'submit-tap'; page: number; waitsOn: WaitsOn; fingerprint: string | null }
   | { kind: 'handoff'; cause: 'terms-ban' | 'no-mail' | 'by-you' }
   | { kind: 'still-showing'; button: string }
-  | { kind: 'amended'; page: number; waitsOn: WaitsOn; amendment: number };
+  | { kind: 'amended'; page: number; waitsOn: WaitsOn; amendment: number }
+  | { kind: 'takeover'; from: string };
 
 /** A Registration's card in #needs-you, marked before it is sent (ADR 0007), and the line it shrinks to once ended. */
 export type RegistrationCard = CardAbout & {
@@ -611,8 +646,11 @@ export type RegistrationCard = CardAbout & {
 /** What a form refused, which a replacement vault item answers (ADR 0014). */
 export type Refused = 'password' | 'plus';
 
-/** A field a fill run must fill again after the form refused what it held. */
-export type Refill = 'password' | 'email';
+/**
+ * A field a fill run must fill again: after the form refused what it held, the new password or the plain address; or,
+ * after the person's Continue in a Takeover, the password the page may have cleared (#60).
+ */
+export type Refill = 'password' | 'email' | 'password-again';
 
 /** A replacement vault item to be made, kept before `bw` is asked for it. */
 export interface Replacement {
@@ -646,6 +684,7 @@ export type RegistrationChange = Partial<
     | 'handedOffAt'
     | 'stillCheck'
     | 'submitTap'
+    | 'takeover'
   >
 >;
 
@@ -669,6 +708,7 @@ const REGISTRATION_COLUMNS: Record<keyof RegistrationChange, string> = {
   stillCheck: 'still_check',
   submitTap: 'submit_tap',
   handedOffAt: 'handed_off_at',
+  takeover: 'takeover',
 };
 
 /** The states in which nothing final is pressed, so a Registration can still be stopped (#11). */
@@ -1082,6 +1122,10 @@ CREATE TABLE walls_met (
   PRIMARY KEY (product_id, version)
 );`,
   },
+  {
+    name: "add a Registration's Takeover, the person driving its session from their phone, and how it ended (#60)",
+    sql: `ALTER TABLE registrations ADD COLUMN takeover TEXT;`,
+  },
 ];
 
 /** The latest schema, which a new store gets whole at the latest version. */
@@ -1317,7 +1361,8 @@ CREATE TABLE IF NOT EXISTS registrations (
   handed_off_at TEXT,
   hand_off TEXT,
   still_check TEXT,
-  submit_tap TEXT
+  submit_tap TEXT,
+  takeover TEXT
 );
 CREATE TABLE IF NOT EXISTS presses (
   id INTEGER PRIMARY KEY,
@@ -1689,6 +1734,7 @@ const registrationOf = (row: Row): StoredRegistration => ({
   handOff: row.hand_off === null || row.hand_off === undefined ? null : (JSON.parse(String(row.hand_off)) as HandOff),
   stillCheck: textOrNull(row.still_check ?? null) as StoredRegistration['stillCheck'],
   submitTap: row.submit_tap === null || row.submit_tap === undefined ? null : (JSON.parse(String(row.submit_tap)) as SubmitTap),
+  takeover: row.takeover === null || row.takeover === undefined ? null : (JSON.parse(String(row.takeover)) as Takeover),
 });
 
 const amendmentOf = (row: Row): StoredAmendment => ({
@@ -2805,7 +2851,7 @@ export class Store {
           .prepare(
             `UPDATE registrations SET version = ?, state = ?, approved_at = ?, shown_at = NULL, page = 0, fill_runs = 0, sessions_opened = 0,
                stop_at = NULL, stop_cause = NULL, waits_on = NULL, button = NULL, ended_at = NULL, end_note = NULL, refill = '[]',
-               start_again_from = NULL, shown_key = NULL, history = ?, submit_tap = NULL, still_check = NULL, hand_off = NULL
+               start_again_from = NULL, shown_key = NULL, history = ?, submit_tap = NULL, still_check = NULL, hand_off = NULL, takeover = NULL
              WHERE product_id = ?`,
           )
           .run(a.version, a.state, a.approvedAt, JSON.stringify(history), a.productId);
@@ -2896,10 +2942,12 @@ export class Store {
    * the final button is being pressed or was (`too-late`), or the Registration has reached its outcome otherwise
    * (`over`).
    */
-  stopRegistration(productId: number, at: string, cause: StopCause): 'stopped' | 'stopped-already' | 'too-late' | 'over' {
+  stopRegistration(productId: number, at: string, cause: StopCause): 'stopped' | 'stopped-already' | 'too-late' | 'over' | 'in-takeover' {
     return this.#transaction(() => {
       const r = this.registration(productId);
       if (!r) return 'over';
+      // The person ends a Takeover with Continue or I submitted, saying whether they submitted (settled on #60).
+      if (r.state === 'in-takeover') return 'in-takeover';
       if (r.state === 'abandoned' || (r.stopAt && beforeFinalPress(r))) return 'stopped-already';
       if (r.state === 'registered' || r.state === 'waitlisted' || r.state === 'handed-off') return 'over';
       if (!beforeFinalPress(r) || (r.state === 'pressing' && this.openPress(productId)?.final)) return 'too-late';
@@ -2992,14 +3040,48 @@ export class Store {
    * Hands a Registration off to the person, from one of the states given, unless it has been stopped: *handed off*,
    * with what from. False when it isn't in one of them any more.
    */
-  handOffRegistration(productId: number, states: RegistrationState[], handOff: HandOff): boolean {
-    const result = this.#db
-      .prepare(
-        `UPDATE registrations SET state = 'handed-off', ended_at = ?, end_note = NULL, waits_on = NULL, refill = '[]', submit_tap = NULL, hand_off = ?
-         WHERE product_id = ? AND state IN (${states.map(() => '?').join(', ')}) AND (stop_at IS NULL OR state = 'awaiting-verification')`,
-      )
-      .run(handOff.at, JSON.stringify(handOff), productId, ...states);
-    return Number(result.changes) > 0;
+  handOffRegistration(productId: number, states: RegistrationState[], handOff: HandOff, change: RegistrationChange = {}): boolean {
+    return this.#transaction(() => {
+      const result = this.#db
+        .prepare(
+          `UPDATE registrations SET state = 'handed-off', ended_at = ?, end_note = NULL, waits_on = NULL, refill = '[]', submit_tap = NULL, hand_off = ?
+           WHERE product_id = ? AND state IN (${states.map(() => '?').join(', ')}) AND (stop_at IS NULL OR state = 'awaiting-verification')`,
+        )
+        .run(handOff.at, JSON.stringify(handOff), productId, ...states);
+      if (Number(result.changes) === 0) return false;
+      // What else the hand-off changes, in the same write.
+      this.saveRegistration(productId, change);
+      return true;
+    });
+  }
+
+  /**
+   * Starts the person's Takeover of a Registration waiting in one of the states given (#60), unless it has moved on or
+   * been stopped: *in Takeover*, and the card tapped turned into the Takeover's, on the same message. False when it
+   * can't.
+   */
+  takeOverRegistration(productId: number, takeover: Takeover & { fromState: TakeoverFrom }): boolean {
+    return this.#transaction(() => {
+      const result = this.#db
+        .prepare(
+          // Not once a verification mail is taken: plain code's step holds the session, and the account exists.
+          `UPDATE registrations SET state = 'in-takeover', takeover = ?, submit_tap = NULL WHERE product_id = ? AND state = ? AND stop_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM verifications v WHERE v.product_id = registrations.product_id)`,
+        )
+        .run(JSON.stringify(takeover), productId, takeover.fromState);
+      if (Number(result.changes) === 0) return false;
+      this.#db.prepare('UPDATE registration_cards SET about = ? WHERE id = ?').run(JSON.stringify({ kind: 'takeover', from: takeover.from }), takeover.card);
+      return true;
+    });
+  }
+
+  /** Changes a Registration in Takeover, as its end does, unless it isn't in one any more: false then. */
+  saveInTakeover(productId: number, change: RegistrationChange): boolean {
+    return this.#transaction(() => {
+      if (this.registration(productId)?.state !== 'in-takeover') return false;
+      this.saveRegistration(productId, change);
+      return true;
+    });
   }
 
   /** Makes a *handed off* Registration *registered*, once the person taps Done on its Handoff card. */
@@ -3709,10 +3791,17 @@ export class Store {
   }
 
   /** Records the mail a Registration takes as its verification mail, and how plain code will use it. */
-  takeVerificationMail(v: Pick<Verification, 'productId' | 'messageId' | 'receivedAt' | 'spam' | 'delaySeconds' | 'way' | 'why'>): void {
-    this.#db
-      .prepare('INSERT INTO verifications (product_id, message_id, received_at, spam, delay_seconds, way, why) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(v.productId, v.messageId, v.receivedAt, v.spam ? 1 : 0, v.delaySeconds, v.way, v.why);
+  takeVerificationMail(v: Pick<Verification, 'productId' | 'messageId' | 'receivedAt' | 'spam' | 'delaySeconds' | 'way' | 'why'>): boolean {
+    // Only while its Registration still waits for one: a Takeover begun meanwhile holds the session, and leaves the
+    // mail until it ends (#60).
+    const result = this.#db
+      .prepare(
+        `INSERT INTO verifications (product_id, message_id, received_at, spam, delay_seconds, way, why)
+         SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM registrations r WHERE r.product_id = ?
+           AND (r.state = 'awaiting-verification' OR (r.state = 'handed-off' AND r.handed_off_at IS NOT NULL)))`,
+      )
+      .run(v.productId, v.messageId, v.receivedAt, v.spam ? 1 : 0, v.delaySeconds, v.way, v.why, v.productId);
+    return Number(result.changes) > 0;
   }
 
   /**

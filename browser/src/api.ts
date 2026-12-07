@@ -57,7 +57,10 @@ export interface Field {
   /** A value the page put there itself. A session's snapshot shows no value, and no box's or option's state. */
   value?: string;
   checked?: boolean;
-  /** In a session's snapshot, what filled the field: its Walkthrough key, `[password]` or `[code]`. */
+  /**
+   * In a session's snapshot, what filled the field: its Walkthrough key, `[password]` or `[code]`, or `[person]` for
+   * one the person filled in a Takeover (#60).
+   */
   filled?: string;
   options?: Option[];
   /** Links in the field's label, such as the terms a checkbox accepts. */
@@ -186,6 +189,23 @@ export interface CheckFailure {
 export interface PageCheck {
   pass: boolean;
   failures: CheckFailure[];
+}
+
+/**
+ * A Takeover's token (#60): the key to the session's view, which websockify routes to the session's display alone. The
+ * bot puts it in the link it gives the person, and it lives until the Takeover ends or the session closes.
+ */
+export interface Takeover {
+  token: string;
+}
+
+/**
+ * What the end of a Takeover answers: each form the person submitted in it, as the service saw it, oldest first (the
+ * latest 20), and the last of them, or null.
+ */
+export interface TakeoverEnd {
+  submits: string[];
+  submittedAt: string | null;
 }
 
 export interface Press {

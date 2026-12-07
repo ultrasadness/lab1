@@ -44,6 +44,8 @@ function standingFrom(store: Store, product: Product, needsYouChannelId: string)
       case 'check-failed':
       case 'at-wall':
         return { tags: ['needs you'], registerNote: `${approved}; registering, and waiting for you: see its status below.` };
+      case 'in-takeover':
+        return { tags: ['needs you'], registerNote: `${approved}; registering, and taken over by you: see its status below.` };
       case 'awaiting-verification':
         return { tags: ['registering'], registerNote: `${approved}; submitted, awaiting verification.` };
       case 'registered':

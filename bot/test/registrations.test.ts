@@ -216,10 +216,10 @@ test('a form still going after 5 pages becomes the too-many-pages wall, and wait
   assert.deepEqual(tags(world), ['Needs you']);
   assert.deepEqual(statusOf(world).buttons.map((b) => b.label), ['Stop', 'Correct']);
   assert.equal(world.browser.openSessions.length, 1, 'its session stays open for the person');
-  // Its card puts Hand off beside Stop; Take over comes first with #60 (#59).
+  // Its card puts Take over first, then Hand off, beside Stop (#10, #60).
   const card = world.discord.cards(NEEDS_YOU).at(-1)!;
   assert.match(card.text, /stopped at a signup form still going after 5 pages on page 6 of its signup form/);
-  assert.deepEqual(card.buttons.map((b) => b.label), ['Hand off', 'Stop']);
+  assert.deepEqual(card.buttons.map((b) => b.label), ['Take over', 'Hand off', 'Stop']);
   assert.deepEqual(logged(world, 'registration.wall-met').map((l) => [l.page, l.wall, l.predicted]), [[6, 'too-many-pages', []]]);
 });
 

@@ -31,7 +31,18 @@
 // next request to a path as the real one does past its 60-second action limit, closing the session, and `loseSessions`
 // drops every session as the service's restart does. No real service was seen doing the first four, and each is there for
 // what the bot must do with any answer, or none (ADR 0007).
-import { createHash, randomUUID } from 'node:crypto';
+//
+// A Takeover (#60) answers as the browser-seam tests of #60 saw the real service do: `/session/takeover` lets the
+// person drive and mints a token, or answers the live one while the Takeover goes on; `/session/takeover/end` revokes
+// it and answers each form the person submitted in it, the same when asked again, waiting for a Take over of the same
+// session still being answered, as the real service takes one action of a session at a time; a session's close
+// revokes its token too. `takeovers` keeps each token with when it was minted and revoked, which stands for whether a
+// link to the view still connects. While the person drives, `personFills` fills a field as the person does in the
+// view, which a snapshot shows as `[person]` and the check accepts whatever it holds, and `personSubmits` submits the
+// form, which the Product receives (`personSubmitted`, apart from `presses`, which plain code alone makes) and the
+// service sees at the time the test gives, as the real one stamps it with its own clock. Not modelled: the view
+// itself, and a page's script changing a field while the person drives, which the real check fails.
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { rmSync } from 'node:fs';
 
@@ -106,9 +117,10 @@ export interface SeenSession {
 }
 
 interface Fill {
-  /** What a snapshot shows: the key, `[password]` or `[code]`. */
+  /** What a snapshot shows: the key, `[password]`, `[code]` or `[person]`. */
   mark: string;
   value: string;
+  person?: boolean;
 }
 
 interface Session extends SeenSession {
@@ -122,6 +134,19 @@ interface Session extends SeenSession {
   submits: Map<string, { form: number; submit: number }>;
   links: Map<string, string>;
   secrets: string[];
+  /** The live token of the session's view, while a Takeover has one. */
+  token: string | null;
+  /** Each form the person submitted since their Takeover began, oldest first. */
+  personSubmits: string[];
+}
+
+/** A token minted for a session's view, and when it was revoked. */
+export interface SeenTakeover {
+  session: string;
+  registration: string;
+  token: string;
+  mintedAt: string;
+  revokedAt: string | null;
 }
 
 const MAX_SESSIONS = 5;
@@ -180,6 +205,10 @@ export class FakeBrowser {
   readonly screenshots: { session: string; outline: string | null; mark: string[] }[] = [];
   /** Every request on a session, with its body, oldest first. */
   readonly sessionRequests: { path: string; body: Record<string, unknown> }[] = [];
+  /** Every token minted for a Takeover's view, oldest first. */
+  readonly takeovers: SeenTakeover[] = [];
+  /** Every form the person submitted in a Takeover, as the Product received it, oldest first. */
+  readonly personSubmitted: { registration: string; url: string; values: Record<string, string> }[] = [];
   /** While true, a press reaches its page, and the service never answers it. */
   holdPresses = false;
   /** What the next press answers as uncertain: its click failed after it began. */
@@ -190,6 +219,11 @@ export class FakeBrowser {
   #timeOuts = new Set<string>();
   /** The paths whose requests wait until the test lets them go, each with what lets them go. */
   #paused = new Map<string, { gate: Promise<void>; release(): void }>();
+  /**
+   * Each session's Take over still being answered, which an end of its Takeover waits for, as the real service takes
+   * one action of a session at a time (`inTurn` in browser/src/sessions.ts).
+   */
+  #minting = new Map<string, Promise<void>>();
 
   private constructor(socketPath: string) {
     this.socketPath = socketPath;
@@ -277,8 +311,13 @@ export class FakeBrowser {
     if (req.method === 'POST' && req.url && /^\/(session|fill-run|plain-code)\//.test(req.url)) {
       const body = (JSON.parse(raw || '{}') ?? {}) as Record<string, unknown>;
       this.sessionRequests.push({ path: req.url, body });
+      const key = String(body.session ?? '');
+      let minted = () => {};
+      if (req.url === '/session/takeover') this.#minting.set(key, new Promise<void>((resolve) => (minted = resolve)));
+      if (req.url === '/session/takeover/end') await this.#minting.get(key);
       await this.#paused.get(req.url)?.gate;
       const answer = this.#session(req.url, body);
+      minted();
       if (answer === 'held') return;
       return answer.error ? send(STATUS[answer.error.kind] ?? 409, answer) : send(200, answer);
     }
@@ -337,14 +376,63 @@ export class FakeBrowser {
 
   /** Opens `n` sessions of other Registrations, as when the service is that busy. Returns what closes them again. */
   occupy(n: number): () => void {
-    const taken = Array.from({ length: n }, (_, i): Session => ({ id: randomUUID(), registration: `other-${i}`, startUrl: 'https://other.example/', domains: ['other.example'], open: true, url: 'https://other.example/', reads: 0, driver: 'none', fills: new Map(), fields: new Map(), submits: new Map(), links: new Map(), secrets: [] }));
+    const taken = Array.from({ length: n }, (_, i): Session => ({ ...this.#newSession(`other-${i}`, 'https://other.example/', ['other.example']), url: 'https://other.example/' }));
     this.sessions.push(...taken);
     return () => taken.forEach((s) => (s.open = false));
   }
 
   /** Closes every session, as the browser service's restart does. */
   loseSessions(): void {
-    for (const s of this.sessions) s.open = false;
+    for (const s of this.sessions) this.#closeSession(s);
+  }
+
+  #newSession(registration: string, startUrl: string, domains: string[]): Session {
+    return { id: randomUUID(), registration, startUrl, domains, open: true, url: startUrl, reads: 0, driver: 'none', fills: new Map(), fields: new Map(), submits: new Map(), links: new Map(), secrets: [], token: null, personSubmits: [] };
+  }
+
+  /** Closes a session, its view's token with it. */
+  #closeSession(s: Session): void {
+    s.open = false;
+    this.#revoke(s);
+  }
+
+  #revoke(s: Session): void {
+    const minted = this.takeovers.find((t) => t.token === s.token);
+    if (minted && !minted.revokedAt) minted.revokedAt = new Date().toISOString();
+    s.token = null;
+  }
+
+  /** The session the person drives in a Takeover of this Registration, failing the test unless there is one. */
+  #takenOver(registration: string): Session {
+    const s = this.sessions.find((x) => x.open && x.registration.startsWith(`${registration}-`) && x.driver === 'person');
+    if (!s) throw new Error(`no Takeover of ${registration} is going on: the person drives no open session of it`);
+    return s;
+  }
+
+  /** The person fills a field of the page in the view, by its name, as the real service marks it `[person]`. */
+  personFills(registration: string, name: string, value: string): void {
+    const s = this.#takenOver(registration);
+    const page = this.#pageAt(s.url)!;
+    for (const [fi, form] of (page.forms ?? []).entries()) {
+      const i = form.fields.findIndex((f) => f.name === name);
+      if (i >= 0) return void s.fills.set(`${fi}:${i}`, { mark: '[person]', value, person: true });
+    }
+    throw new Error(`the page has no field named ${name}`);
+  }
+
+  /**
+   * The person submits the page's first form in the view: the Product receives it, the page moves where its `next`
+   * says, and the service sees the submit at `at`, by its own clock.
+   */
+  personSubmits(registration: string, at: Date): void {
+    const s = this.#takenOver(registration);
+    const page = this.#pageAt(s.url)!;
+    const values = this.#values(s, page, 0);
+    this.personSubmitted.push({ registration: s.registration, url: page.url, values });
+    s.personSubmits = [...s.personSubmits, at.toISOString()];
+    const button = page.forms?.[0]?.submits[0]?.label ?? 'Submit';
+    const next = typeof page.next === 'function' ? page.next({ button, values }) : page.next;
+    if (next) this.#navigate(s, next);
   }
 
   /** What a form of the session's page holds, by field name: what the session filled, or what the page preset. */
@@ -368,6 +456,11 @@ export class FakeBrowser {
     for (const [i, field] of (page.forms?.[form]?.fields ?? []).entries()) {
       const fill = s.fills.get(`${form}:${i}`);
       const fail = (rule: string, validity?: string) => failures.push({ rule, field: field.label, ref: refOf(i), ...(validity ? { validity } : {}) });
+      // What the person filled in a Takeover passes whatever it holds (browser/src/page-check.ts).
+      if (fill?.person) {
+        if (field.required && fill.value === '') fail('invalid', 'valueMissing');
+        continue;
+      }
       if (isBox(field.type)) {
         const checked = fill ? fill.value === 'ticked' : Boolean(field.checked);
         const linked = field.links.length > 0;
@@ -401,7 +494,7 @@ export class FakeBrowser {
       const failure = this.#failures.get(url) ?? this.#failures.get(finalUrl);
       if (failure) return refuse(failure.kind, failure.message);
       if (!this.#pageAt(finalUrl)) return refuse('load-failed', `net::ERR_NAME_NOT_RESOLVED at ${finalUrl}`);
-      const session: Session = { id: randomUUID(), registration, startUrl: url, domains, open: true, url: finalUrl, reads: 0, driver: 'none', fills: new Map(), fields: new Map(), submits: new Map(), links: new Map(), secrets: [] };
+      const session: Session = { ...this.#newSession(registration, url, domains), url: finalUrl };
       this.sessions.push(session);
       return { session: session.id };
     }
@@ -409,8 +502,23 @@ export class FakeBrowser {
     if (!s) return refuse('unknown-session', 'no such session: it closed, or never opened');
     if (path === '/session/close') {
       if (this.failCloses) return { error: { kind: 'internal', message: 'the browser service failed' } };
-      s.open = false;
+      this.#closeSession(s);
       return {};
+    }
+    if (path === '/session/takeover') {
+      // A Takeover that wasn't going on counts its submits afresh.
+      if (!s.token || s.driver !== 'person') s.personSubmits = [];
+      s.driver = 'person';
+      if (!s.token) {
+        s.token = randomBytes(24).toString('base64url');
+        this.takeovers.push({ session: s.id, registration: s.registration, token: s.token, mintedAt: new Date().toISOString(), revokedAt: null });
+      }
+      return { token: s.token };
+    }
+    if (path === '/session/takeover/end') {
+      this.#revoke(s);
+      if (s.driver === 'person') s.driver = 'none';
+      return { submits: s.personSubmits, submittedAt: s.personSubmits.at(-1) ?? null };
     }
     if (path === '/session/domains') {
       const domain = String(body.domain ?? '').toLowerCase();
@@ -427,7 +535,7 @@ export class FakeBrowser {
     }
     // As `inTurn` in browser/src/sessions.ts: an action past the limit closes its session.
     if (this.#timeOuts.delete(path)) {
-      s.open = false;
+      this.#closeSession(s);
       return refuse('timeout', 'the action took longer than 60 s, and the session closed');
     }
     const [, driver, action] = path.split('/') as [string, string, string];
@@ -534,7 +642,7 @@ export class FakeBrowser {
         if (!/^https?:$/.test(target.protocol) || target.username || target.password) return refuse('bad-request', 'url must be an http or https URL with no username or password');
         // The session closes right after the link is opened, whether it loads or not (browser/src/sessions.ts).
         this.linksOpened.push({ registration: s.registration, url: target.href });
-        s.open = false;
+        this.#closeSession(s);
         if (!this.#pageAt(this.#resolve(target.href))) return refuse('load-failed', "the verification link didn't load (load-failed)");
         return {};
       }

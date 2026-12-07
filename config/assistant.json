@@ -17,7 +17,8 @@
     "apiUrl": "https://api.producthunt.com/v2/api/graphql"
   },
   "browser": {
-    "socketPath": "/run/lab1-browser/browser.sock"
+    "socketPath": "/run/lab1-browser/browser.sock",
+    "takeoverUrl": "https://oracle-free-arm-a1-20260513.tailf1f385.ts.net:8444"
   },
   "bitwarden": {
     "command": ["/opt/assistant/bw/node_modules/.bin/bw"],

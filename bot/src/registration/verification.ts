@@ -14,7 +14,12 @@
 // the account exists. With no such mail 24 hours after the final press, judged only once a read of the mailbox shows
 // none came, it is *handed off*, and a mail that comes later moves it on the same way (settled by the person on #58).
 // All of it runs after each read of the Signup mailbox, as plain code outside the lane, one piece of work at a time for
-// each Registration, so no mail waits behind other work or another Registration's.
+// each Registration, so no mail waits behind other work or another Registration's. After I submitted in a Takeover
+// (#60), the search starts at the first form the person submitted in the view, as the browser service saw it, or at
+// the final press before it for one taken over from the 10-second notice, and each mail's window is measured from the
+// latest of those before the mail came. With none of them, its mail goes to the person. Mail that comes during a
+// Takeover is kept for its verification, until I submitted takes it or Continue lets it go to its mail run, and a
+// Takeover closed with neither button is handed off as one with no mail is, so a later mail moves it on.
 import { inMinutes, type Clock } from '../clock.ts';
 import type { BrowserService, Field, Snapshot } from '../browser.ts';
 import { button, ButtonStyle, cut, escapeMarkdown, text } from '../discord/components.ts';
@@ -194,6 +199,8 @@ export class Verifications {
   mayTake(productId: number, receivedAt: string): boolean {
     const r = this.#store.registration(productId);
     if (!r || this.#store.verification(productId)) return false;
+    // The person may submit at any moment of a Takeover, and tap I submitted minutes later (#21).
+    if (r.state === 'in-takeover') return receivedAt >= r.takeover!.at;
     if (r.state !== 'awaiting-verification' && !(r.state === 'handed-off' && r.handedOffAt)) return false;
     return receivedAt >= this.#anchor(r);
   }
@@ -253,9 +260,31 @@ export class Verifications {
     return this.#clock.now().toISOString();
   }
 
-  /** When the final press was intended: the anchor of the 1-minute window and the 24 hours, which a restart doesn't move. */
+  /**
+   * When the final press was intended: the anchor of the 1-minute window and the 24 hours, which a restart doesn't
+   * move. After I submitted, the first of the submits below, or with none, the Takeover's start, from which its mail is
+   * looked for and goes to the person (#60).
+   */
   #anchor(r: StoredRegistration): string {
-    return this.#store.lastPress(r.productId)?.intendedAt ?? r.submittedAt!;
+    return this.#submits(r)[0] ?? r.takeover!.at;
+  }
+
+  /**
+   * Each time the form may have gone in, oldest first: the final press; or after I submitted, each form the person
+   * submitted in the Takeover as the browser service saw it, after the final press it was taken over from, if any.
+   */
+  #submits(r: StoredRegistration): string[] {
+    const press = this.#store.lastPress(r.productId)?.intendedAt ?? r.submittedAt;
+    const t = r.takeover;
+    if (t?.ended?.how !== 'submitted') return press ? [press] : [];
+    const before = t.fromState === 'awaiting-verification' && press && press < t.at ? [press] : [];
+    return [...before, ...(t.ended.submits ?? (t.ended.submittedAt ? [t.ended.submittedAt] : []))];
+  }
+
+  /** What a mail's window is measured from: the latest submit before Gmail received it, or the first. */
+  #windowFrom(r: StoredRegistration, receivedAt: string): string {
+    const submits = this.#submits(r);
+    return submits.filter((at) => at <= receivedAt).at(-1) ?? submits[0] ?? this.#anchor(r);
   }
 
   #walkthrough(r: StoredRegistration): Walkthrough {
@@ -281,9 +310,13 @@ export class Verifications {
         this.#log('registration.mail-not-verification', { productId, messageId: found.messageId, why: typeof content === 'string' ? content : 'no code or link' });
         continue;
       }
-      const delaySeconds = (Date.parse(found.receivedAt) - Date.parse(anchor)) / 1000;
+      const delaySeconds = (Date.parse(found.receivedAt) - Date.parse(this.#windowFrom(r, found.receivedAt))) / 1000;
       const { way, why } = this.#decide(r, content, delaySeconds);
-      this.#store.takeVerificationMail({ productId, messageId: found.messageId, receivedAt: found.receivedAt, spam: found.spam, delaySeconds, way, why });
+      // Gmail's answer may come after the person took the session over: the mail then waits for the Takeover's end (#60).
+      if (!this.#store.takeVerificationMail({ productId, messageId: found.messageId, receivedAt: found.receivedAt, spam: found.spam, delaySeconds, way, why })) {
+        this.#log('registration.verification-mail-left', { productId, messageId: found.messageId, state: this.#store.registration(productId)!.state });
+        return;
+      }
       this.#log('registration.verification-mail', { productId, messageId: found.messageId, receivedAt: found.receivedAt, delaySeconds, spam: found.spam, way, ...(why ? { why } : {}) });
       this.#taken();
       return this.#goOn(productId, content);
@@ -295,10 +328,13 @@ export class Verifications {
   #decide(r: StoredRegistration, content: Exclude<MailContent, string>, delaySeconds: number): { way: VerificationWay; why: string | null } {
     const root = this.#walkthrough(r).rootDomain.toLowerCase();
     const why: string[] = [];
+    // With no submit seen in the Takeover, and no final press before it, nothing anchors the window (#60).
+    const unseen = this.#submits(r).length === 0;
+    if (unseen) why.push("the browser didn't see the form submitted in your Takeover, so it isn't known when it was");
     const passed = dmarcPassed(content.mail);
     if (!passed) why.push(`Gmail's check doesn't show that it came from ${root}`);
     else if (passed !== root && !passed.endsWith(`.${root}`)) why.push(`Gmail's check shows that it came from ${passed}, not ${root}`);
-    if (delaySeconds * 1000 > WINDOW_MS) why.push(`it came ${durationText(delaySeconds)} after the form was submitted, more than 1 minute`);
+    if (!unseen && delaySeconds * 1000 > WINDOW_MS) why.push(`it came ${durationText(delaySeconds)} after the form was submitted, more than 1 minute`);
     const secrets = content.codes.length + content.links.length;
     if (secrets > 1) why.push(`it holds ${secrets} codes and links, not exactly one`);
     const stale = this.#stale(content.mail.receivedAt);

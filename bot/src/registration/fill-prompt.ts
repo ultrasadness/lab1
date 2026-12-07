@@ -70,6 +70,9 @@ export function fillPrompt(input: FillInput): string {
     ...(w.button ? ['The button it named on the first page:', fence(w.button)] : []),
     ...(input.page > 1 ? ['This is a later page, which the Walkthrough never saw: fill only the fields its keys fit, and leave the rest empty.'] : []),
     ...(input.refill.includes('password') ? ['The form refused the password before. A new one is ready: fill the password field again with fill_secret before you name a button.'] : []),
+    ...(input.refill.includes('password-again') && !input.refill.includes('password')
+      ? ['The person took this page over from their phone, and said nothing was submitted. The page may have cleared the password: if it shows a password field, fill it again with fill_secret before you name a button.']
+      : []),
     ...(input.refill.includes('email') ? ['The form refused the + in the address before. The email key now fills the plain address: fill the email field again with it before you name a button.'] : []),
   ].join('\n');
 }

@@ -355,8 +355,10 @@ export class SignupMailbox {
     // Mail from a listed domain without Gmail's own DMARC pass may be spoofed, so it is just unmatched (#38 §8).
     const match = alert || this.#fromAlertDomain(mail) ? undefined : this.#match(mail);
     // Never capped or counted: mail with no List-Unsubscribe, and verification mail, which is mail to a Registration
-    // waiting for it. Mail in a thread with a Reply draft joins them with #62, which makes Reply drafts.
-    const counts = Boolean(match && mail.bulk && this.#store.registration(match.productId)!.state !== 'awaiting-verification');
+    // waiting for it, or in a Takeover, whose person may have submitted its form (#60). Mail in a thread with a Reply
+    // draft joins them with #62, which makes Reply drafts.
+    const state = match ? this.#store.registration(match.productId)!.state : null;
+    const counts = Boolean(match && mail.bulk && state !== 'awaiting-verification' && state !== 'in-takeover');
     const overCap = counts && this.#overCap(match!.productId, mail.receivedAt);
     const disposition = alert
       ? ({ disposition: 'put-to-person', reason: 'alert' } as const)

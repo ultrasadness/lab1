@@ -192,7 +192,7 @@ export async function startWorld(options: {
       needsYouChannelId: NEEDS_YOU,
     },
     productHunt: { apiUrl: productHunt.apiUrl },
-    browser: { socketPath: browser.socketPath },
+    browser: { socketPath: browser.socketPath, takeoverUrl: 'https://takeover.ts.net:8444' },
     bitwarden: { command: bitwarden.command, timeoutSeconds: 60 },
     walkthroughs: { on: true },
     signupMailbox: SIGNUP_MAILBOX,

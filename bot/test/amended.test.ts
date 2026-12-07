@@ -400,7 +400,7 @@ test('a page that fails on a value the person can see beside a required field no
   assert.equal(world.browser.sessions.length, 1);
 });
 
-test('an amended Walkthrough whose run records no values waits at Hand off and Stop, saying why', async (t) => {
+test('an amended Walkthrough whose run records no values waits at Take over, Hand off and Stop, saying why', async (t) => {
   const world = await walkthroughPut(t, COMPANY_REQUIRED, { before: (w) => (w.model.amendment = () => 'none') });
   await approve(world);
   await world.assistant.whenIdle();
@@ -409,7 +409,7 @@ test('an amended Walkthrough whose run records no values waits at Hand off and S
   const [card, ...more] = laterCards(world);
   assert.equal(more.length, 0);
   assert.match(card!.text, /^<@\d+> \*\*A page check failed · Codemind\*\*\nPage 1 doesn't match the Walkthrough, so the Assistant didn't press its button: invalid \(valueMissing\) on “Company”\. Nothing was submitted\.\nIt couldn't be put to you as an amended Walkthrough: its run recorded no values\./);
-  assert.deepEqual(card!.buttons.map((b) => b.label), ['Hand off', 'Stop']);
+  assert.deepEqual(card!.buttons.map((b) => b.label), ['Take over', 'Hand off', 'Stop']);
   assert.deepEqual(logged(world, 'registration.amended-unprepared').map((l) => l.why), ['its run recorded no values']);
 });
 
@@ -428,7 +428,7 @@ const box = (n: number, links: number): FakeField => ({
 const APPROVED = Array.from({ length: 12 }, (_, n) => formatted(n + 1, false));
 const ASKED = Array.from({ length: 5 }, (_, n) => formatted(20 + n, true));
 
-test('a page that asks for a password the Walkthrough has none for, or for more than one card can hold, waits at Hand off and Stop, saying why', async (t) => {
+test('a page that asks for a password the Walkthrough has none for, or for more than one card can hold, waits at Take over, Hand off and Stop, saying why', async (t) => {
 
   await t.test('a password', async (t) => {
     const world = await walkthroughPut(t, codemind({ forms: form([EMAIL]) }));
@@ -441,7 +441,7 @@ test('a page that asks for a password the Walkthrough has none for, or for more 
     const [card, ...more] = laterCards(world);
     assert.equal(more.length, 0);
     assert.ok(card!.text.includes("It couldn't be put to you as an amended Walkthrough: page 1 asks for a password, and the approved Walkthrough has none."), card!.text);
-    assert.deepEqual(card!.buttons.map((b) => b.label), ['Hand off', 'Stop']);
+    assert.deepEqual(card!.buttons.map((b) => b.label), ['Take over', 'Hand off', 'Stop']);
   });
 
   await t.test('a box linking a document at an address too long to show', async (t) => {
@@ -453,7 +453,7 @@ test('a page that asks for a password the Walkthrough has none for, or for more 
 
     const [card] = laterCards(world);
     assert.ok(card!.text.includes("It couldn't be put to you as an amended Walkthrough: the box “I accept the Data Terms” links a document whose address can't be shown whole."), card!.text);
-    assert.deepEqual(card!.buttons.map((b) => b.label), ['Hand off', 'Stop']);
+    assert.deepEqual(card!.buttons.map((b) => b.label), ['Take over', 'Hand off', 'Stop']);
   });
 
   await t.test('more fields than a card holds Edits beside', async (t) => {
@@ -480,7 +480,7 @@ test('a page that asks for a password the Walkthrough has none for, or for more 
     const [card, ...more] = laterCards(world);
     assert.equal(more.length, 0);
     assert.ok(card!.text.includes("It couldn't be put to you as an amended Walkthrough: it doesn't fit on one Discord card."), card!.text);
-    assert.deepEqual(card!.buttons.map((b) => b.label), ['Hand off', 'Stop']);
+    assert.deepEqual(card!.buttons.map((b) => b.label), ['Take over', 'Hand off', 'Stop']);
   });
 });
 
