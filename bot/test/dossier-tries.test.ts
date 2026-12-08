@@ -120,9 +120,9 @@ test('a Launch whose redirect stops at a bot check gets its Dossier through a HE
   assert.ok(day.messages[0]!.text.split('\n').includes(`**Dossiers:** <#${posts[0]!.id}>`), day.messages[0]!.text);
   assert.ok(!day.messages[0]!.text.includes('**Not written:**'), day.messages[0]!.text);
   assert.deepEqual(
-    world.logs.filter((l) => l.event === 'dossier.redirect-head').map((l) => [l.postId, l.status, l.location]),
-    [[CODEMIND.postId, 301, CODEMIND.landing.url]],
-    'the log says the Dossier came this way',
+    world.logs.filter((l) => l.event === 'dossier.redirect-head').map((l) => [l.postId, l.website, l.status, l.location]),
+    [[CODEMIND.postId, redirect, 301, CODEMIND.landing.url]],
+    'the log says the Dossier came this way, and through which redirect',
   );
 });
 
@@ -211,13 +211,13 @@ test('a HEAD that gives no address off Product Hunt ends the try as not written,
   assert.deepEqual(notWritten('Mon Oct 12'), [STOPPED]);
   assert.deepEqual(world.browser.heads, [redirect, redirect, redirect]);
   assert.deepEqual(
-    world.logs.filter((l) => l.event === 'dossier.redirect-unread').map((l) => [l.status, l.location, l.error]),
+    world.logs.filter((l) => l.event === 'dossier.redirect-unread').map((l) => [l.website, l.status, l.location, l.error]),
     [
-      [403, null, undefined],
-      [301, 'https://www.producthunt.com/posts/codemind', undefined],
-      [undefined, undefined, 'load-failed: fetch failed'],
+      [redirect, 403, null, undefined],
+      [redirect, 301, 'https://www.producthunt.com/posts/codemind', undefined],
+      [redirect, undefined, undefined, 'load-failed: fetch failed'],
     ],
-    'the log says what each HEAD answered, which is how to see that Product Hunt has closed this route',
+    'the log says which redirect each HEAD asked about and what it answered, which is how to see that Product Hunt has closed this route',
   );
   assert.deepEqual(world.browser.reads.filter((url) => url.includes('producthunt.com/posts/')), [], 'an address on Product Hunt is not read');
   assert.deepEqual(world.discord.forumPosts(PRODUCTS_FORUM), []);

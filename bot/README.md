@@ -268,7 +268,8 @@ outcome; and *Skipped* to the post of a Dossier a Correction withdraws. A Dossie
 inputs. When a read of its Launch's website redirect stops at a bot check on Product Hunt, a HEAD of that redirect may
 give the landing page's address, which logs `dossier.redirect-head`. One that doesn't logs `dossier.redirect-unread` with
 what it answered, and the try ends naming the bot check: lines of it on every Launch mean Product Hunt has closed this
-route, which #102 waits on.
+route, which #102 waits on. Both lines name the redirect the HEAD asked about, as `website`, so the link can be tried
+again from the log line alone.
 
 A Dossier that can't be written doesn't hold its day's list (settled by the person on #100). The list goes out once each
 of its Dossiers is posted or has failed in that pass, and its summary names each one not written, with why. A try fails

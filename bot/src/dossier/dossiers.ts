@@ -315,7 +315,10 @@ export class Dossiers {
     return read.ok ? { page: read.page, readAt } : { problem: `its landing page won't load (${read.error})` };
   }
 
-  /** Where a HEAD of the Launch's redirect points, unless that is nowhere or back on Product Hunt. It logs either way. */
+  /**
+   * Where a HEAD of the Launch's redirect points, unless that is nowhere or back on Product Hunt. It logs either way,
+   * naming the Launch's website, so a line in the journal is enough to try that link again (#104).
+   */
   async #addressPastBotCheck(launch: Launch): Promise<string | null> {
     const { postId, website } = launch;
     if (!isProductHuntRedirect(website)) {
@@ -324,10 +327,10 @@ export class Dossiers {
     }
     const head = await this.#browser.redirect(website);
     if (head.ok && head.location && !onProductHunt(hostOf(head.location))) {
-      this.#log('dossier.redirect-head', { postId, status: head.status, location: head.location });
+      this.#log('dossier.redirect-head', { postId, website, status: head.status, location: head.location });
       return head.location;
     }
-    this.#log('dossier.redirect-unread', { postId, ...(head.ok ? { status: head.status, location: head.location } : { error: head.error }) });
+    this.#log('dossier.redirect-unread', { postId, website, ...(head.ok ? { status: head.status, location: head.location } : { error: head.error }) });
     return null;
   }
 
