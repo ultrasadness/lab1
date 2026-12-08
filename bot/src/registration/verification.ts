@@ -510,6 +510,9 @@ export class Verifications {
 
   /** Hands off a Registration with no verification mail 24 hours after its final press: the account may exist. */
   async #handOff(r: StoredRegistration): Promise<void> {
+    // `r` was read before the reads of Gmail that found no mail: one handed off or taken over since stays as it is.
+    const now = this.#store.registration(r.productId)!;
+    if (now.state !== 'awaiting-verification' || this.#store.verification(r.productId)) return;
     const at = this.#now();
     this.#store.saveRegistration(r.productId, { state: 'handed-off', endedAt: at, endNote: 'submitted; no verification mail yet', handedOffAt: at, waitsOn: null });
     this.#log('registration.handed-off', { productId: r.productId, why: 'no verification mail within 24 hours of the final press' });

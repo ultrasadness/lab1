@@ -114,6 +114,33 @@ matching a Launch whose Product's post isn't up too.
 - a queue read from the store whose query stops matching an item once its first step leaves a record, such as a
   Product row, while a later step, such as its post, is still undone.
 
+## A write after an await acts on the store as it stands
+
+Code that reads a Registration, or any row a tap can change, then awaits something, such as Gmail, the browser
+service or a run, and then writes or drives a session on what it read, holds that state in the write itself: a store
+write whose `WHERE` names the state, or the store read again with no `await` between that read and the write. A tap's
+work, plain-code work outside the lane and the lane's jobs run side by side, so what was read before an await may be
+gone by its end.
+
+**Why it matters:** in #60, plain code read a Registration awaiting verification, then waited for Gmail to send a
+verification mail's text. The person tapped Take over meanwhile, and once Gmail answered, plain code took the mail,
+drove the session and opened the link, which dropped the person's view while the Registration showed them in a
+Takeover. Two taps of Take over that crossed did the same to each other: the second found its store write refused and
+revoked the token both had been answered with. Neither of #60's reviewers caught either; the outside review did, both
+times. `56f2c42` made the take of a verification mail and the start of a Takeover store writes whose `WHERE` names the
+state each needs, and had a refused Take over read the store again before giving its token back. Tried on the repo in
+the #60 retro, the rule found the hand-off for want of a verification mail writing over a Hand off the person tapped
+while plain code read the last mail, and a Take over whose session was gone queuing the Registration again whatever it
+had become since. The retro had each read the store again right before its write.
+
+**In a diff, look for:**
+
+- a Registration kept across an `await` (`const r = this.#store.registration(…)`) and then saved, its session driven
+  or a button pressed on `r`'s state, with no condition on that state in the write and no fresh read right before it;
+- a store method that changes a state with no `WHERE` on the state it moves from, called after an await;
+- work that runs beside a tap, such as a tap's own work, a timer's or a read of the mailbox, acting on a Registration
+  that a card's Hand off, Take over or Stop can move meanwhile.
+
 ## Pages don't move
 
 A paged read uses an order the read itself can't change, such as posting time or id, and drops duplicates by id. Any

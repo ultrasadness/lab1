@@ -1728,7 +1728,10 @@ export class Registrations {
       // A session gone before the final press is lost as any other is: it opens again, or waits on the person (#56).
       if (r.state === 'at-wall' || r.state === 'check-failed') {
         this.#plainWork(async () => {
-          await this.#sessionLost(this.#store.registration(productId)!);
+          // Only one still waiting where it was: a Hand off meanwhile has ended it already.
+          const now = this.#store.registration(productId)!;
+          if (now.state !== 'at-wall' && now.state !== 'check-failed') return;
+          await this.#sessionLost(now);
           // One queued again waits in the lane for a session.
           this.#fillsDue();
         });

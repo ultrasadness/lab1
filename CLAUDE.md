@@ -25,7 +25,8 @@ it checked, or says that none covers the diff.
 The Spec prompt asks for each case the spec's wording reaches that neither the spec nor the questions settled on it
 weighed, as a question for the person rather than a defect, and the Spec report names each one or says it found none.
 It also lets the Spec reviewer try a case it doubts in a scratch copy of the worktree, stopping only the processes it
-started, by pid.
+started, by pid. For each state the diff adds, it has the Spec reviewer list each way into it and out of it, its timed
+ends among them, and the test that reaches each.
 
 A Claude session's review also runs the outside review, so a model that didn't write the code reads it too. Read
 `.claude/skills/outside-review/SKILL.md` first. Start its `review.sh` in the message that spawns the two sub-agents,

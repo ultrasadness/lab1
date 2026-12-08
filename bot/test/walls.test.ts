@@ -596,3 +596,30 @@ test('a Handoff card of a Walkthrough with every field, long labels and long lin
   assert.ok(handoff.text.includes(': Acme \\`Labs\\`'), 'a backtick escaped, never changed');
   assert.deepEqual(world.discord.refused, []);
 });
+
+test('a Hand off tapped while plain code reads the last mail before the 24 hours with no verification mail end stays the person\'s, and no second hand-off writes over it', async (t) => {
+  const world = await walkthroughPut(t, WITH_PASSWORD);
+  await approve(world);
+  await world.assistant.whenIdle();
+  await world.advanceTo('2026-10-12T08:00:10Z'); // the notice that the form still shows
+  // A mail from the Product with no code or link, just before the 24 hours end; plain code's read of it again is slow.
+  const id = world.gmail.deliver({
+    from: 'Codemind <hello@codemindhq.dev>',
+    to: 'you+codemind@gmail.com',
+    subject: 'Tips for your first day',
+    text: 'Here is how to get started with Codemind.',
+    receivedAt: '2026-10-13T07:59:58Z',
+  });
+  const release = world.gmail.pauseAfterReads(id, 1);
+  const read = world.advanceTo('2026-10-13T08:00:05Z');
+  await until(() => world.gmail.readsOf(id).length === 2);
+
+  await tapCard(world, 1, 'Hand off');
+  release();
+  await read;
+  await world.assistant.whenIdle();
+
+  assert.match(standing(world), /\*\*handed off\*\* to you, at the form still showing 10 seconds after “Create account” was pressed$/);
+  assert.deepEqual(logged(world, 'registration.handed-off').map((l) => l.why), ['handed off by you, at the form still showing 10 seconds after “Create account” was pressed']);
+  assert.doesNotMatch(registrationFile(world), /no verification mail yet/);
+});
