@@ -78,8 +78,9 @@ bot's result:
   typecheck, the doc-pair check and the shell check too. Each shard's summary lists its slowest tests and its total
   (`scripts/slowest-tests.ts`), then its planned time beside the time its tests took, so a test nearing its 60
   seconds, or a plan that stops predicting, shows before a shard runs out of its 15 minutes. A full `npm test` on the
-  VM took 9.4 minutes in #92, close to the 10 minutes a session's foreground command gets. A session runs it in the background, and for a diff of
-  docs and one check's test, runs that test and leaves the rest to the branch's CI. A test process that dies of a
+  VM took 9.4 minutes in #92 and 27 minutes in #104, where the branch's CI took 9. A session runs it in the
+  background, beside the code review of the same commit, as `CLAUDE.md` says, and for a diff of docs and one check's
+  test, runs that test and leaves the rest to the branch's CI. A test process that dies of a
   native error leaves a core file, since Node's `--report-on-fatalerror` doesn't cover V8's own `Check failed`, as #105
   tried. A failed job prints each thread's stack from it with `gdb`, and keeps it for 7 days as the artifact
   `core-files-shard-<n>`.

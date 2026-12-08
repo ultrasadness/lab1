@@ -18,6 +18,10 @@ Single-context: one `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/age
 A review reads committed work, rebased onto `main`, as a hook checks: review `git diff main...HEAD`, and amend the
 review's fixes into the commit.
 
+The full `npm test` runs beside the review, not before it: commit once the typecheck and the changed tests' files
+pass, and start `npm test` in the background, on that commit, in the message that spawns the review's sub-agents. It
+took 27 minutes on the VM in #104, three times the branch's sharded CI. A failure it reports is a fix like the review's.
+
 A review's standards sources include each ADR in `docs/adr/` whose decision covers what the diff changes, and each
 question the person settled on the ticket. Name them in the Standards prompt, and the Standards report names each ADR
 it checked, or says that none covers the diff.
