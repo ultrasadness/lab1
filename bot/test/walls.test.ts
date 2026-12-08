@@ -4,7 +4,7 @@
 // and the log saw.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NEEDS_YOU, PERSON, type World } from './harness/world.ts';
+import { GMAIL_POLL_SECONDS, NEEDS_YOU, PERSON, type World } from './harness/world.ts';
 import { approve, walkthroughPut, WITH_PASSWORD } from './harness/walkthrough-day.ts';
 import { finish } from './harness/fake-model.ts';
 import { until } from './harness/miner-day.ts';
@@ -426,6 +426,9 @@ test('a press the bot stopped during, started again a day after its Approval, co
   world.browser.holdPresses = false;
 
   await world.outage('2026-10-13T09:00:00Z'); // 25 hours after the Approval, with the press still intended
+  // The lane may settle the press after the bot's first read of the mailbox, as on a busy machine, and the Registration
+  // then waits for its verification mail from the next read on, a poll later (#117).
+  await world.advanceTo(new Date(world.clock.now().getTime() + GMAIL_POLL_SECONDS * 1000).toISOString());
   // The press counts as pressed, and with no verification mail 24 hours after it, the Registration is handed off (#58).
   assert.equal(standing(world), 'submitted 02:00 PT Tue Oct 13 · **handed off** · no verification mail yet');
   assert.match(statusOf(world).text, /It isn't known whether the last press went through/);
