@@ -301,6 +301,8 @@ export class FakeBrowser {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
+    // As browser/src/server.ts answers it.
+    if (req.method === 'GET' && req.url === '/health') return send(200, { browser: 'fake', autoconsent: 'fake' });
     if (req.method === 'POST' && req.url === '/redirect') {
       const url = (JSON.parse(raw) as { url?: unknown }).url;
       if (typeof url !== 'string') return send(400, { error: { kind: 'bad-url', message: 'redirect takes an http or https URL' } });

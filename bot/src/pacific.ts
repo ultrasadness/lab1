@@ -87,6 +87,11 @@ export function shortTime(instant: Date): string {
   return `${pacificTime(instant)} PT ${dayLabel(pacificDate(instant))}`;
 }
 
+/** `14:05 PT` on the same Pacific day as `now`, or `14:05 PT Thu Oct 15` on another, as a #status line or card says it. */
+export function timeFrom(now: Date, instant: Date): string {
+  return pacificDate(instant) === pacificDate(now) ? `${pacificTime(instant)} PT` : shortTime(instant);
+}
+
 // Every date the bot writes into the Personal database carries its year and zone, so a Question can filter by date
 // (#37). Discord keeps its short dates.
 

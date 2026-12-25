@@ -49,6 +49,7 @@ export interface MessagePayload {
   flags?: number;
   components?: Component[];
   allowed_mentions?: { parse?: string[]; users?: string[] };
+  message_reference?: { message_id?: string };
 }
 
 interface StoredMessage {
@@ -111,6 +112,8 @@ export interface SeenMessage {
   textLength: number;
   /** The images its media galleries show, each a file uploaded with it, by name and with its bytes. */
   images: { name: string; bytes: Buffer }[];
+  /** The message it replies to, if it is a reply. */
+  replyTo?: string;
 }
 
 /** A plain message in a text channel, such as a #status line. */
@@ -168,6 +171,8 @@ export class FakeDiscord {
   readonly identifies: { intents: number }[] = [];
   /** The body of every request the bot sent, as Discord received it. */
   readonly bodies: string[] = [];
+  /** The id of every message the bot deleted, oldest first. */
+  readonly deleted: string[] = [];
   /** Requests Discord refused, with the reason it gave. */
   readonly refused: { path: string; reason: string }[] = [];
   /** Forums Discord can't read for now, such as their tags: each read answers 503. */
@@ -282,6 +287,12 @@ export class FakeDiscord {
    */
   refuseNextMessage(channelId: string): void {
     this.#refusingNext.add(channelId);
+  }
+
+  /** The person deletes a message from a text channel, as Discord lets them delete the bot's messages. */
+  personDeletes(channelId: string, messageId: string): void {
+    const messages = this.#textChannels.get(channelId)!;
+    messages.splice(messages.findIndex((m) => m.id === messageId), 1);
   }
 
   /** Archives a post, as a forum does once it has been inactive for its auto-archive time. */
@@ -607,6 +618,18 @@ export class FakeDiscord {
       return reply(200, newestFirst.map((m) => ({ id: m.id, channel_id: m.channelId, author: { id: this.botUserId, bot: true } })));
     }
 
+    // Deletes a message. Discord's docs (Message resource, Delete Message) give 204 with no body, and its JSON error codes
+    // 10008, Unknown Message, for an id it doesn't hold. No trial saw the real one delete.
+    if ((match = path.match(/^\/channels\/(\d+)\/messages\/(\d+)$/)) && req.method === 'DELETE') {
+      const messages = this.#threads.get(match[1]!)?.messages ?? this.#textChannels.get(match[1]!);
+      const at = messages?.findIndex((m) => m.id === match![2]) ?? -1;
+      if (at < 0) return reply(404, { code: 10008, message: 'Unknown Message' });
+      messages!.splice(at, 1);
+      this.deleted.push(match[2]!);
+      res.writeHead(204).end();
+      return;
+    }
+
     if ((match = path.match(/^\/channels\/(\d+)\/messages\/(\d+)$/)) && req.method === 'PATCH') {
       const thread = this.#threads.get(match[1]!);
       const messages = thread?.messages ?? (this.#cardChannels.has(match[1]!) ? this.#textChannels.get(match[1]!) : undefined);
@@ -867,5 +890,6 @@ function seen(message: StoredMessage): SeenMessage {
     componentCount: count,
     textLength: length,
     images,
+    ...(payload.message_reference?.message_id ? { replyTo: payload.message_reference.message_id } : {}),
   };
 }

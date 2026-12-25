@@ -429,7 +429,11 @@ test('a press the bot stopped during, started again a day after its Approval, co
   // The lane may settle the press after the bot's first read of the mailbox, as on a busy machine, and the Registration
   // then waits for its verification mail from the next read on, a poll later (#117).
   await world.advanceTo(new Date(world.clock.now().getTime() + GMAIL_POLL_SECONDS * 1000).toISOString());
-  // The press counts as pressed, and with no verification mail 24 hours after it, the Registration is handed off (#58).
+  // The press counts as pressed. Its hand-off, 24 hours on with no verification mail (#58), fell while the bot was off
+  // Discord, so it waits until 2 hours after the bot is back on (#70).
+  assert.equal(standing(world), 'submitted 02:00 PT Tue Oct 13 · awaiting verification');
+  await world.advanceTo('2026-10-13T11:00:00Z');
+  await world.advanceTo(new Date(world.clock.now().getTime() + GMAIL_POLL_SECONDS * 1000).toISOString());
   assert.equal(standing(world), 'submitted 02:00 PT Tue Oct 13 · **handed off** · no verification mail yet');
   assert.match(statusOf(world).text, /It isn't known whether the last press went through/);
   assert.equal(presses(world).length, 1);

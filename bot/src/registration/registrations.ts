@@ -117,6 +117,7 @@ import {
 } from './cards.ts';
 import { fillKeys, fillPrompt, snapshotText, type FillKey } from './fill-prompt.ts';
 import { registrationAction, registrationStatus, type StatusInput } from './status.ts';
+import type { Waiting } from '../discord-returns.ts';
 
 /** After this many pages a Registration goes to the person (ADR 0006). */
 const MAX_PAGES = 5;
@@ -236,6 +237,9 @@ export class Registrations {
   /** The Registrations whose showing, or uncertain press's notice, Discord or GitHub didn't take: tried again shortly. */
   #unshown = new Set<number>();
   #cancelRetry: (() => void) | undefined;
+  #submitsHeld: () => string | undefined;
+  #closeTime: (due: Date) => Date;
+  #takeoverCloseTime: (due: Date) => Date;
   /** Cancels the timer of the next 24-hour close. */
   #cancelClose: (() => void) | undefined;
   #stopped = false;
@@ -266,6 +270,15 @@ export class Registrations {
     finalPressed(productId: number): void;
     /** Called once I submitted leaves a Registration awaiting verification (#60), for its mail to be looked for. */
     takeoverSubmitted(productId: number): void;
+    /** Why no form may be submitted now, if none may, as while a Gmail token is dead (#70). */
+    submitsHeld(): string | undefined;
+    /**
+     * When a 24-hour close due then may happen: later while the bot is off Discord or a Gmail token is dead, or just after
+     * (#70).
+     */
+    closeTime(due: Date): Date;
+    /** When a Takeover's close due then may happen: later while the bot is off Discord, or just back on it (#70). */
+    takeoverCloseTime(due: Date): Date;
     clock: Clock;
     log: Log;
   }) {
@@ -286,6 +299,9 @@ export class Registrations {
     this.#plainWork = options.plainWork;
     this.#finalPressed = options.finalPressed;
     this.#takeoverSubmitted = options.takeoverSubmitted;
+    this.#submitsHeld = options.submitsHeld;
+    this.#closeTime = options.closeTime;
+    this.#takeoverCloseTime = options.takeoverCloseTime;
     this.#clock = options.clock;
     this.#log = options.log;
   }
@@ -337,6 +353,12 @@ export class Registrations {
   async #step(r: StoredRegistration): Promise<Stepped> {
     // A press under way keeps a stopped Registration from being abandoned: what the press led to is settled first.
     if (r.state !== 'pressing' && (await this.#endedByStop(r.productId))) return 'moved';
+    // While no form may be submitted, as while a Gmail token is dead, a Registration takes no session, and one under way
+    // stops before its final press (#70): one waiting at its final button's check waits here, and a press under way is
+    // still settled.
+    const atFinal = r.state === 'checking' && !NEXT_PAGE.test(r.submitTap?.button.label ?? r.button ?? '');
+    const held = r.state === 'queued' || atFinal ? this.#submitsHeld() : undefined;
+    if (held) return this.#hold(r, held);
     switch (r.state) {
       case 'queued':
         return this.#open(r);
@@ -747,6 +769,15 @@ export class Registrations {
       final: !NEXT_PAGE.test(label),
       intendedAt: this.#now(),
     };
+    // A Gmail token that died while the page was filled or checked holds the final press here.
+    const held = mark.final ? this.#submitsHeld() : undefined;
+    if (held) {
+      // The page waits filled, and is filled again once submits go on: that run is the hold's, so the page gets back the
+      // one it just spent. A Submit tap's page is pressed again as it approved, with no run.
+      const now = this.#store.registration(productId)!;
+      if (!now.submitTap) this.#save(productId, { fillRuns: Math.max(0, now.fillRuns - 1) });
+      return this.#hold(now, held);
+    }
     const id = this.#store.intendPress(mark);
     if (id === 'stopped') {
       await this.#endedByStop(productId);
@@ -1645,7 +1676,7 @@ export class Registrations {
     // A Takeover whose end was tapped ends by that, not by the close.
     const takenOver = this.#store.registrationsIn(['in-takeover']).filter((r) => !r.takeover?.ending);
     if (open.length + takenOver.length === 0) return;
-    const due = Math.min(...open.map((r) => Date.parse(r.approvedAt) + CLOSE_MS), ...takenOver.map((r) => this.#takeoverClosesAt(r).getTime()));
+    const due = Math.min(...open.map((r) => this.#closesAt(r).getTime()), ...takenOver.map((r) => this.#takeoverCloseTime(this.#takeoverClosesAt(r)).getTime()));
     this.#cancelClose = this.#clock.at(new Date(due), () => {
       this.#cancelClose = undefined;
       this.#plainWork(() => this.#closeDue());
@@ -1657,7 +1688,7 @@ export class Registrations {
     const now = this.#clock.now().getTime();
     for (const r of this.#store.registrationsIn(['in-takeover'])) {
       if (this.#stopped) return;
-      if (r.takeover?.ending || this.#takeoverClosesAt(r).getTime() > now) continue;
+      if (r.takeover?.ending || this.#takeoverCloseTime(this.#takeoverClosesAt(r)).getTime() > now) continue;
       try {
         await this.#closeTakeover(r);
       } catch (error) {
@@ -1666,7 +1697,7 @@ export class Registrations {
     }
     for (const r of this.#store.registrationsIn(CLOSABLE)) {
       if (this.#stopped) return;
-      if (r.stopAt || Date.parse(r.approvedAt) + CLOSE_MS > now) continue;
+      if (r.stopAt || this.#closesAt(r).getTime() > now) continue;
       if (this.#store.stopRegistration(r.productId, this.#now(), 'closed') !== 'stopped') continue;
       this.#log('registration.stopped', { productId: r.productId, by: 'closed', state: r.state });
       try {
@@ -1676,6 +1707,24 @@ export class Registrations {
       }
     }
     this.#armClose();
+  }
+
+  /** When a Registration with nothing final pressed closes: 24 hours after its Approval, held while the person couldn't answer (#70). */
+  #closesAt(r: StoredRegistration): Date {
+    return this.#closeTime(new Date(Date.parse(r.approvedAt) + CLOSE_MS));
+  }
+
+  /** Each Registration with nothing final pressed, a Takeover's included, and when it closes: for a return to Discord's card (#70). */
+  waiting(): Waiting[] {
+    const open = this.#store.registrationsIn(CLOSABLE).filter((r) => !r.stopAt);
+    const takenOver = this.#store.registrationsIn(['in-takeover']).filter((r) => !r.takeover?.ending);
+    const item = (r: StoredRegistration, at: Date, kind: Waiting['kind'] = 'registration'): Waiting => ({
+      kind,
+      product: this.#walkthrough(r).product,
+      threadId: this.#store.product(r.productId)?.threadId ?? null,
+      at,
+    });
+    return [...open.map((r) => item(r, this.#closesAt(r))), ...takenOver.map((r) => item(r, this.#takeoverCloseTime(this.#takeoverClosesAt(r)), 'takeover'))];
   }
 
   // ---------- The Takeover (#60) ----------

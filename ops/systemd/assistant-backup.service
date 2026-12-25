@@ -9,3 +9,6 @@ OnFailure=assistant-alert@backup.service
 Type=oneshot
 UMask=0077
 ExecStart=/opt/assistant/lab1/ops/backup
+# A backup that ended well pings its healthchecks.io check, so a night with none emails the person (#70). The ping
+# goes on its own, and nothing it meets fails the backup.
+ExecStartPost=-/usr/bin/systemctl start --no-block assistant-ping@backup.service

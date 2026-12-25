@@ -395,9 +395,10 @@ enable() {
 start() {
   if ! systemctl is-active --quiet "$1"; then change "start $1" systemctl start "$1"; fi
 }
-for unit in assistant-firewall.service assistant-docker.socket assistant-backup.timer assistant.service; do enable "$unit"; done
+for unit in assistant-firewall.service assistant-docker.socket assistant-backup.timer assistant-token-check.timer assistant.service; do enable "$unit"; done
 start assistant-docker.socket
 start assistant-backup.timer
+start assistant-token-check.timer
 # The firewall goes in before the browser container runs, and is put back on each deploy.
 start assistant-firewall.service
 if $deploy; then change 'put the firewall back as ops/firewall says' systemctl restart assistant-firewall.service; fi

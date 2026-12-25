@@ -422,15 +422,34 @@ test('new-api’s 403 for a key’s quota takes only that role’s providers', a
   assert.equal(world.discord.cards(NEEDS_YOU).length, 1);
 });
 
-test('a 401 on a key with quota left is the provider refusing its own key: that name is failing, and the next provider serves', async (t) => {
+test('a 401 on a key with quota left is the provider refusing its own key: that name is failing, the next provider serves, and a notice names its new-api channel until it serves again', async (t) => {
   const world = await dayWorld();
   t.after(() => world.stop());
   world.model.fault = onProvider('plus', { answer: 'provider-key-refused' });
+  // One Launch goes unjudged, so the date's 01:30 pass starts a run, which asks Plus again.
+  const judged = world.model.judgment;
+  world.model.judgment = (postId) => (postId === DAY[0]!.id ? 'omit' : judged(postId));
 
   await world.advanceTo('2026-10-12T08:00:00Z');
   assert.deepEqual(statusLines(world), ['ChatGPT Plus failing for Miner (its own key refused, 401), trying again at 01:30 PT · Miner on OpenRouter']);
-  assert.deepEqual(world.discord.cards(NEEDS_YOU), []);
+  assert.ok(asked(world).includes('miner@openrouter'));
+  const cards = world.discord.cards(NEEDS_YOU);
+  assert.equal(cards.length, 1);
+  assert.equal(
+    cards[0]!.text,
+    [
+      `<@${PERSON}> **ChatGPT Plus refused its own key**`,
+      "It answered 401 while Miner's key had quota left, at 01:00 PT.",
+      'Paused: nothing: each role on ChatGPT Plus fails over to its next provider, if it has one.',
+      "Replace the key in new-api's ChatGPT Plus channel.",
+    ].join('\n'),
+  );
+
+  world.model.fault = () => undefined;
+  world.model.judgment = judged;
+  await world.advanceTo('2026-10-12T08:30:00Z');
   assert.equal(titles(world).length, 1);
+  assert.equal(world.discord.cards(NEEDS_YOU)[0]!.text, "ChatGPT Plus's own key works again, at 01:30 PT: what it paused goes on.");
 });
 
 test('a 401 on a key new-api doesn’t know leaves the role with no provider, naming the command that replaces it, and is never called spent', async (t) => {
@@ -440,7 +459,9 @@ test('a 401 on a key new-api doesn’t know leaves the role with no provider, na
 
   await world.advanceTo('2026-10-12T08:00:00Z');
   assert.deepEqual(statusLines(world), ['new-api refused Miner’s key, replace it with `sudo ops/token newapi-key-miner`, trying again at 01:30 PT · Miner has no provider left']);
-  assert.deepEqual(world.discord.cards(NEEDS_YOU), [], 'the notice is #70’s');
+  const notice = world.discord.cards(NEEDS_YOU);
+  assert.equal(notice.length, 1);
+  assert.match(notice[0]!.text, /^<@\d+> \*\*`newapi-key-miner` is dead\*\*\nRefused by new-api \(401\), at 01:00 PT\.\nPaused: the Miner's runs\.\nReplace it on the VM: `sudo ops\/token newapi-key-miner`\.$/);
   const started = world.logs.filter((l) => l.event === 'run.started').length;
   await world.restart();
   assert.equal(world.logs.filter((l) => l.event === 'run.started').length, started, 'no run starts');
@@ -452,6 +473,7 @@ test('a 401 on a key new-api doesn’t know leaves the role with no provider, na
   await world.advanceTo('2026-10-12T13:30:00Z');
   assert.equal(titles(world).length, 1);
   assert.deepEqual(statusLines(world).slice(2), ['new-api takes Miner’s key again']);
+  assert.match(world.discord.cards(NEEDS_YOU)[0]!.text, /^`newapi-key-miner` works again, at 06:30 PT: what it paused goes on\.$/);
 });
 
 for (const [name, body] of [

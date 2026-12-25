@@ -1,0 +1,11 @@
+# The daily check of the tokens (#70), before the bot's 08:00 PT reminders of each one still dead. A morning missed
+# while the VM was off is checked at boot. Installed by ops/install.
+[Unit]
+Description=Check the Assistant's tokens each morning
+
+[Timer]
+OnCalendar=*-*-* 07:30:00 America/Los_Angeles
+Persistent=true
+
+[Install]
+WantedBy=timers.target

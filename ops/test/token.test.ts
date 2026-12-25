@@ -23,6 +23,7 @@ const BOT_TOKENS = [
   'newapi-key-mail',
   'personal-database-deploy-key',
   'healthchecks-ping-bot',
+  'healthchecks-ping-miner',
   'bitwarden-api-key',
   'bitwarden-master-password',
   'gmail-client-secret',
@@ -82,6 +83,8 @@ async function vm(t: TestContext): Promise<Vm> {
       if (auth === 'Bot no-header') return json(400, { error: 'version_header_missing', error_description: 'No client version header found.', echoed: 'a-field-nothing-names' });
       if (auth === 'Bot long-reason') return json(400, { message: `line one\n${'x'.repeat(1000)}` });
       if (auth === 'Bot echoed-value') return json(401, { message: 'no such token: echoed-value' });
+      // Discord down: an answer that says nothing of the token.
+      if (auth === 'Bot during-an-outage') return json(503, { message: 'upstream connect error' });
       return json(401, { message: '401: Unauthorized' });
     }
     if (url.pathname === '/producthunt') {
@@ -253,7 +256,7 @@ test("the bot isn't started while another of its tokens is missing, and the pers
   const ran = await opsToken(machine, ['newapi-key-miner'], [{ after: /Paste/, type: 'good-key' }]);
   assert.equal(ran.code, 0, ran.out);
   assert.match(ran.out, /new-api lets it reach miner@openrouter/);
-  assert.match(ran.out, /assistant\.service waits on: discord-bot-token, producthunt-token, newapi-key-registration, newapi-key-mail, personal-database-deploy-key, healthchecks-ping-bot, bitwarden-api-key, bitwarden-master-password, gmail-client-secret, gmail-refresh-token\./);
+  assert.match(ran.out, /assistant\.service waits on: discord-bot-token, producthunt-token, newapi-key-registration, newapi-key-mail, personal-database-deploy-key, healthchecks-ping-bot, healthchecks-ping-miner, bitwarden-api-key, bitwarden-master-password, gmail-client-secret, gmail-refresh-token\./);
   assert.equal(machine.systemctl(), '');
 });
 
@@ -300,6 +303,51 @@ test('the check mode reports each token in place, and fails while one is dead', 
   assert.match(ran.out, /^newapi-key-registration: DEAD \(new-api refused it with 401: invalid token\); replace it with ops\/token newapi-key-registration$/m);
   assert.match(ran.out, /^healthchecks-ping-bot: works \(healthchecks\.io took a log event on it\)$/m);
   assert.equal(machine.systemctl(), '');
+});
+
+const reportOf = (machine: Vm) => JSON.parse(readFileSync(join(machine.root, 'var/lib/assistant-checks/tokens.json'), 'utf8')) as { tokens: { name: string; state: string; why: string; checkedAt: string }[] };
+
+test('the daily check leaves out Bitwarden’s two, tells a service that couldn’t be asked from one that refused, and puts each check in the report the bot reads', async (t) => {
+  const machine = await vm(t);
+  machine.put('discord-bot-token', 'during-an-outage');
+  machine.put('producthunt-token', 'good-ph');
+  machine.put('bitwarden-api-key', JSON.stringify({ client_id: 'user.x', client_secret: 'y' }));
+  machine.put('bitwarden-master-password', 'z');
+  const ran = await opsToken(machine, ['--check', '--daily']);
+  assert.equal(ran.code, 3, ran.out);
+  assert.equal(
+    ran.out,
+    [
+      "discord-bot-token: COULDN'T CHECK (Discord answered with 503: upstream connect error)",
+      'producthunt-token: works (Product Hunt answered a query for one Launch)',
+      '',
+    ].join('\n'),
+  );
+  const report = reportOf(machine);
+  assert.deepEqual(
+    report.tokens.map((check) => [check.name, check.state, check.why]),
+    [
+      ['discord-bot-token', 'unknown', 'Discord answered with 503: upstream connect error'],
+      ['producthunt-token', 'works', 'Product Hunt answered a query for one Launch'],
+    ],
+  );
+  assert.equal(mode(join(machine.root, 'var/lib/assistant-checks/tokens.json')), 0o644);
+
+  // A dead one makes the exit 1, and takes its token's place in the report, the others kept.
+  machine.put('producthunt-token', 'revoked');
+  assert.equal((await opsToken(machine, ['--check', 'producthunt-token'])).code, 1);
+  assert.deepEqual(
+    reportOf(machine).tokens.map((check) => [check.name, check.state]),
+    [['discord-bot-token', 'unknown'], ['producthunt-token', 'dead']],
+  );
+
+  // A token placed is in the report as working before its service restarts.
+  placeBotTokensBut(machine, 'producthunt-token');
+  const placed = await opsToken(machine, ['producthunt-token'], [{ after: /Paste/, type: 'good-ph' }]);
+  assert.equal(placed.code, 0, placed.out);
+  const after = reportOf(machine).tokens.find((check) => check.name === 'producthunt-token')!;
+  assert.deepEqual([after.state, after.why], ['works', 'Product Hunt answered a query for one Launch']);
+  assert.ok(Date.parse(after.checkedAt) > Date.parse(report.tokens[1]!.checkedAt));
 });
 
 test('the dry run reads and checks a value, and writes and restarts nothing', async (t) => {
@@ -434,8 +482,9 @@ test('a GitHub that stops answering ends the check, with whatever ssh started', 
   const started = Date.now();
   const ran = await opsToken({ ...machine, env: { ...machine.env, OPS_COMMAND_TIMEOUT_MS: '2000' } }, ['--check', 'personal-database-deploy-key']);
   assert.ok(Date.now() - started < 15_000, `took ${Date.now() - started} ms`);
-  assert.equal(ran.code, 1);
-  assert.match(ran.out, /personal-database-deploy-key: DEAD \(GitHub refused the key: killed after 2 seconds\)/);
+  // A GitHub that never answered says nothing of the key (#70).
+  assert.equal(ran.code, 3);
+  assert.match(ran.out, /personal-database-deploy-key: COULDN'T CHECK \(GitHub couldn't be asked: killed after 2 seconds\)/);
 });
 
 test('a deploy key GitHub keeps refusing changes nothing', async (t) => {
@@ -557,6 +606,20 @@ test('Bitwarden: the master password is checked as the bot will use it, in a thr
   assert.match(log.split('\n').at(-3)!, /session=the-session-key$/, 'what it asks is what the bot asks, with the session key');
   assert.ok(!log.includes('good-master') && !log.includes('good-bw'), 'no Secret on a command line');
   assert.deepEqual(readdirSync(machine.credentials).filter((name) => name.startsWith('.')), [], 'no data folder is left');
+});
+
+test('Bitwarden: a check of both with the API key revoked finds the key dead, and says the master password couldn’t be checked', async (t) => {
+  const machine = await vm(t);
+  placeBw(machine);
+  machine.put('bitwarden-api-key', JSON.stringify({ client_id: 'user.revoked', client_secret: 'revoked' }));
+  machine.put('bitwarden-master-password', 'good-master');
+  const ran = await opsToken(machine, ['--check', 'bitwarden-api-key', 'bitwarden-master-password']);
+  assert.equal(ran.code, 1, ran.out);
+  assert.deepEqual(
+    reportOf(machine).tokens.map((check) => [check.name, check.state]),
+    [['bitwarden-api-key', 'dead'], ['bitwarden-master-password', 'unknown']],
+  );
+  assert.match(ran.out, /^bitwarden-master-password: COULDN'T CHECK \(bw can't log in with the API key: client_id or client_secret is incorrect\. Try again\)$/m);
 });
 
 test('Bitwarden: an account that sees more than the Registrations collection is refused, since the bot would hold every Approval', async (t) => {

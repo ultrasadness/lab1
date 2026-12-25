@@ -151,6 +151,15 @@ export interface Config {
   /** The Rule budget (ADR 0002): about how many tokens the Rules loaded into one run may take, checked at each Keep. */
   rules: { budgetTokens: number };
   rawInputs: { keepDays: number };
+  /** Keeping running through outages and dead tokens (#70). */
+  health: {
+    /** Pacific wall-clock time of each morning's reminder of a dead token, and of the daily look at Tailscale's keys. */
+    morningAt: string;
+    /** The report of `ops/token`'s checks, root's, which `ops/token --check --daily` writes and the bot only reads. */
+    tokenReport: string;
+    /** The command that prints Tailscale's machines and their key expiries as JSON. */
+    tailscale: string[];
+  };
 }
 
 /** Reads the config file. Relative paths in it are taken from the file's own folder. */
@@ -225,6 +234,9 @@ export function checkConfig(config: Config): string[] {
       problems.push(`dossiers.sharedHosts: ${host} needs to be a host, with a pattern of one group naming the project`);
     }
   }
+  if (!/^\d{2}:\d{2}$/.test(config.health?.morningAt ?? '')) problems.push('health.morningAt must look like 08:00');
+  if (!config.health?.tokenReport?.startsWith('/')) problems.push("health.tokenReport must be ops/token's report, as an absolute path");
+  if (!(config.health?.tailscale?.length > 0)) problems.push("health.tailscale must name the command that prints Tailscale's status as JSON");
   for (const kind of RUN_KINDS) {
     const caps = config.runCaps?.[kind];
     for (const cap of ['wallClockMinutes', 'turns', 'tokens'] as const) {

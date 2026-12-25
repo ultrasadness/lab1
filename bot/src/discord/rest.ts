@@ -93,6 +93,16 @@ export class DiscordRest {
     await this.#request('PATCH', `/channels/${channelId}/messages/${messageId}`, message);
   }
 
+  /** Deletes one of the bot's messages. One already gone counts as deleted. */
+  async deleteMessage(channelId: string, messageId: string): Promise<void> {
+    try {
+      await this.#request('DELETE', `/channels/${channelId}/messages/${messageId}`);
+    } catch (error) {
+      // Discord's Unknown Message: someone deleted it already.
+      if (!(error instanceof DiscordError && error.code === 10008)) throw error;
+    }
+  }
+
   /** Renames a thread, such as a forum post, sets a forum post's tags by id, or archives or unarchives it. */
   async editThread(threadId: string, change: { name?: string; archived?: boolean; applied_tags?: string[] }): Promise<void> {
     await this.#request('PATCH', `/channels/${threadId}`, change);

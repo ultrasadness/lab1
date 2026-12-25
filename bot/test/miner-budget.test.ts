@@ -109,7 +109,9 @@ test('after the Miner budget is raised in config and the bot restarts, the waiti
     ['Mon Oct 12 · 4 Dossiers · line 7'],
   );
   await world.advanceTo('2026-10-12T13:00:00Z');
-  assert.deepEqual(world.discord.textMessages(STATUS), [], 'the list was out before 06:00 PT');
+  // The restart's line about the bot's return to Discord aside (#70).
+  const minerLines = world.discord.textMessages(STATUS).filter((l) => l.content.startsWith('Miner:'));
+  assert.deepEqual(minerLines, [], 'the list was out before 06:00 PT');
 });
 
 test('a date’s spend counts its automatic retries and Retry taps, and a Retry tapped once the budget is spent waits for a raise', async (t) => {

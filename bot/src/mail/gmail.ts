@@ -30,6 +30,22 @@ export class GmailRateLimited extends GmailError {
   }
 }
 
+/**
+ * Google refused a token outright (#70): the refresh token, as `invalid_grant`, once consent was revoked or it expired,
+ * or the client, as `invalid_client` or `unauthorized_client`. Anything else, such as a 5xx, says nothing of the token.
+ */
+export class GmailTokenRefused extends GmailError {
+  /** The token file to replace. */
+  readonly token: 'gmail-refresh-token' | 'gmail-client-secret';
+  /** What Google said, with no value of the token. */
+  readonly why: string;
+  constructor(status: number, token: GmailTokenRefused['token'], error: string) {
+    super(status, `Google refused ${token}: ${error}`);
+    this.token = token;
+    this.why = `Google refused it (${error})`;
+  }
+}
+
 /** A `Retry-After` in seconds, as milliseconds, when an answer gave one. */
 function retryAfterOf(response: Response): number | undefined {
   const seconds = Number(response.headers.get('retry-after'));
@@ -74,6 +90,7 @@ export class Gmail {
   #secrets: SecretGuard;
   #clock: Clock;
   #access: { token: string; until: number } | undefined;
+  #refreshedAt: Date | undefined;
 
   constructor(options: {
     apiUrl: string;
@@ -89,6 +106,11 @@ export class Gmail {
     this.#refreshToken = options.refreshToken;
     this.#secrets = options.secrets;
     this.#clock = options.clock;
+  }
+
+  /** When Google last took the refresh token and the client, trading them for an access token. */
+  refreshedAt(): Date | undefined {
+    return this.#refreshedAt;
   }
 
   /** Trades the refresh token for an access token, and returns the scopes Google says it holds. */
@@ -181,6 +203,9 @@ export class Gmail {
     });
     const body = (await response.json().catch(() => ({}))) as { access_token?: unknown; expires_in?: unknown; scope?: unknown; error?: unknown };
     if (response.status === 429) throw new GmailRateLimited(429, retryAfterOf(response), 'Google limited the rate of token refreshes');
+    // The error codes OAuth 2.0 gives a refused grant or client (RFC 6749 §5.2), as Google answers them.
+    if (body.error === 'invalid_grant') throw new GmailTokenRefused(response.status, 'gmail-refresh-token', 'invalid_grant');
+    if (body.error === 'invalid_client' || body.error === 'unauthorized_client') throw new GmailTokenRefused(response.status, 'gmail-client-secret', body.error);
     if (!response.ok || typeof body.access_token !== 'string') {
       throw new GmailError(response.status, `Google gave no access token: ${typeof body.error === 'string' ? body.error : `it answered ${response.status}`}`);
     }
@@ -188,6 +213,7 @@ export class Gmail {
     this.#secrets.hold(body.access_token, { name: 'a Gmail access token', replace: 'It lasts an hour. Replace the refresh token behind it on the VM: `sudo ops/token gmail-refresh-token`.' });
     const seconds = typeof body.expires_in === 'number' ? body.expires_in : 3600;
     this.#access = { token: body.access_token, until: this.#clock.now().getTime() + seconds * 1000 - EARLY_MS };
+    this.#refreshedAt = this.#clock.now();
     const scopes = typeof body.scope === 'string' ? body.scope.split(' ').filter(Boolean) : [];
     return { ...this.#access, scopes };
   }

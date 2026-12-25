@@ -11,8 +11,10 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { inMinutes, type Clock } from './clock.ts';
+import { failedTry, type WorkSeen } from './parts.ts';
 import { escapeMarkdown, linkButton, section, text } from './discord/components.ts';
 import { refused } from './discord/rest.ts';
+import type { TokenWatch } from './dead-tokens.ts';
 import { errorText, type Log } from './log.ts';
 import type { NeedsYou } from './needs-you.ts';
 import { shortTime } from './pacific.ts';
@@ -58,6 +60,11 @@ export class PersonalDatabase {
   #log: Log;
   /** The lock: each sync starts once the one before it has ended. */
   #lock: Promise<void> = Promise.resolve();
+  /** Since when syncs have failed to reach GitHub, for a reason other than the key, and what the latest met (#70). */
+  #failing: WorkSeen = 'unseen';
+  /** What the sync under way met at GitHub, other than a refused key: undefined while it went through. */
+  #syncFailure: string | undefined;
+  #tokens: Pick<TokenWatch, 'dead' | 'works'>;
   #cancelRetry = () => {};
   #stopped = false;
   /** The repo's page on GitHub, once read from the checkout's remote. */
@@ -75,9 +82,12 @@ export class PersonalDatabase {
     store: Store;
     needsYou: NeedsYou;
     secrets: SecretGuard;
+    /** What each fetch and push says of the deploy key (#70). */
+    tokens: Pick<TokenWatch, 'dead' | 'works'>;
     clock: Clock;
     log: Log;
   }) {
+    this.#tokens = options.tokens;
     this.#dir = options.dir;
     this.#ssh = options.ssh;
     this.#deployKey = options.deployKey;
@@ -138,16 +148,24 @@ export class PersonalDatabase {
   sync(prepare?: () => Promise<void>): Promise<void> {
     const run = this.#lock.then(async () => {
       let left = true;
+      this.#syncFailure = undefined;
       try {
         left = await this.#sync(prepare);
       } catch (error) {
         this.#log('personal-database.sync-failed', { error: errorText(error) });
+        this.#syncFailure = errorText(error);
       }
+      this.#failing = this.#syncFailure === undefined ? undefined : failedTry(this.#failing, this.#syncFailure, this.#clock.now());
       this.#cancelRetry();
       if (left && !this.#stopped) this.#cancelRetry = inMinutes(this.#clock, this.#retryMinutes, () => void this.sync());
     });
     this.#lock = run;
     return run;
+  }
+
+  /** Since when syncs have failed, if the latest did: GitHub down, as a part (#70). A refused key is a dead token. */
+  failing(): WorkSeen {
+    return this.#failing;
   }
 
   /** Stops trying again later. A sync already started runs to its end. */
@@ -209,8 +227,10 @@ export class PersonalDatabase {
     const fetched = await this.#tryGit('fetch', '--quiet', '--no-tags', 'origin', `+${MAIN}:${ORIGIN_MAIN}`);
     if (fetched.code !== 0) {
       this.#log('personal-database.fetch-failed', { error: whatGitSaid(fetched) });
+      this.#keyRefused(fetched);
       return 'unreachable';
     }
+    this.#tokens.works(DEPLOY_KEY);
     const [ours, theirs] = [await this.#rev('HEAD'), await this.#rev(ORIGIN_MAIN)];
     if (ours === theirs || (await this.#isAncestor(theirs, ours))) return 'fetched';
     if (!(await this.#isAncestor(ours, theirs))) return 'diverged';
@@ -300,6 +320,15 @@ export class PersonalDatabase {
     this.#store.removePersonalDatabaseWrite(write.path, write.content);
   }
 
+  /**
+   * Marks the deploy key dead if GitHub refused it, as ssh says of a key GitHub doesn't know: a deploy key deleted, or
+   * one the person replaced on GitHub and not yet on the VM. Anything else, such as no network, says nothing of it.
+   */
+  #keyRefused(result: GitResult): void {
+    if (result.stderr.includes(KEY_REFUSED)) this.#tokens.dead(DEPLOY_KEY, `GitHub refused it (${KEY_REFUSED})`);
+    else this.#syncFailure ??= whatGitSaid(result);
+  }
+
   /** Pushes the commits GitHub's `main` doesn't have yet, if there are any. Returns whether GitHub has them all. */
   async #push(): Promise<boolean> {
     const unpushed = Number(await this.#git('rev-list', '--count', `${ORIGIN_MAIN}..HEAD`));
@@ -307,6 +336,7 @@ export class PersonalDatabase {
     const pushed = await this.#tryGit('push', '--quiet', 'origin', `HEAD:${MAIN}`);
     if (pushed.code !== 0) {
       this.#log('personal-database.push-refused', { unpushed, error: whatGitSaid(pushed) });
+      this.#keyRefused(pushed);
       return false;
     }
     this.#log('personal-database.pushed', { commits: unpushed, head: await this.#rev('HEAD') });
@@ -380,6 +410,10 @@ function gitHubPage(remote: string): string | undefined {
   const m = remote.match(/^(?:ssh:\/\/)?git@([^/:]+)[:/](.+?)(?:\.git)?\/?$/);
   return m ? `https://${m[1]}/${m[2]}` : undefined;
 }
+
+/** The deploy key, by its name in the credentials folder, and what ssh says when GitHub refuses it. */
+const DEPLOY_KEY = 'personal-database-deploy-key';
+const KEY_REFUSED = 'Permission denied (publickey)';
 
 /** What a failed git command said, in one line. */
 const whatGitSaid = (result: GitResult) => result.stderr.trim().split('\n').slice(-3).join(' | ') || `exited with ${result.code}`;

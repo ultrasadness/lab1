@@ -21,9 +21,10 @@ import type { NeedsYou } from '../needs-you.ts';
 import type { RawInputs } from '../raw-inputs.ts';
 import { rootDomain } from '../root-domain.ts';
 import type { MailAlert, Store } from '../store.ts';
-import { GMAIL_SCOPES, GmailRateLimited, type MessageRef, type Gmail } from './gmail.ts';
+import { GMAIL_SCOPES, GmailRateLimited, GmailTokenRefused, type MessageRef, type Gmail } from './gmail.ts';
 import { dmarcPassed, domainOf, readMail, type ReadMail } from './message.ts';
 import { keptCopy } from './kept-mail.ts';
+import { failedTry, type WorkSeen } from '../parts.ts';
 import { withPlaceholders } from './placeholders.ts';
 
 /** The first wait after a failed read; each failure in a row doubles it, up to `MAX_BACKOFF_MS`. */
@@ -79,6 +80,10 @@ export class SignupMailbox {
   #lookBackFrom: () => Date | undefined;
   #onRead: () => void;
   #onQueued: () => void;
+  #tokenDead: (token: string, why: string) => void;
+  #tokensWork: (provenAt: Date) => void;
+  /** Since when reads have failed for a reason other than a refused token, and what the latest met (#70). */
+  #failing: WorkSeen = 'unseen';
   #clock: Clock;
   #log: Log;
   /** Whether the token passed its check since the bot started. */
@@ -117,6 +122,10 @@ export class SignupMailbox {
     onRead(): void;
     /** Called once a read has recorded matched mail that waits for its mail run (#61). */
     onQueued(): void;
+    /** Google refused one of the Gmail tokens, or a read went through, so both work (#70). */
+    tokenDead(token: string, why: string): void;
+    /** A read went through: Google took both tokens at `provenAt`, its last trade of them, which a cached access token can predate. */
+    tokensWork(provenAt: Date): void;
     clock: Clock;
     log: Log;
   }) {
@@ -131,6 +140,8 @@ export class SignupMailbox {
     this.#lookBackFrom = options.lookBackFrom;
     this.#onRead = options.onRead;
     this.#onQueued = options.onQueued;
+    this.#tokenDead = options.tokenDead;
+    this.#tokensWork = options.tokensWork;
     this.#clock = options.clock;
     this.#log = options.log;
   }
@@ -145,6 +156,11 @@ export class SignupMailbox {
       for (const alert of this.#store.unsentMailAlerts()) await this.#sendAlert(alert.messageId);
       await this.#lapse();
     });
+  }
+
+  /** Since when reads have failed for a reason other than a refused token, if they are failing now: a part down (#70). */
+  failing(): WorkSeen {
+    return this.#failing;
   }
 
   stop(): void {
@@ -196,6 +212,9 @@ export class SignupMailbox {
         this.#lookedBackFrom = since.getTime();
       }
       this.#backoffMs = 0;
+      this.#failing = undefined;
+      const refreshed = this.#gmail.refreshedAt();
+      if (refreshed) this.#tokensWork(refreshed);
       this.#onRead();
       if (this.#queued) this.#onQueued();
       this.#queued = false;
@@ -203,6 +222,8 @@ export class SignupMailbox {
       this.#backoffMs = this.#backoffMs === 0 ? FIRST_BACKOFF_MS : Math.min(this.#backoffMs * 2, MAX_BACKOFF_MS);
       waitMs = Math.max(this.#backoffMs, error instanceof GmailRateLimited ? (error.retryAfterMs ?? 0) : 0);
       if (error instanceof GmailRateLimited) this.#limitedUntil = Math.max(this.#limitedUntil, this.#clock.now().getTime() + waitMs);
+      if (error instanceof GmailTokenRefused) this.#tokenDead(error.token, error.why);
+      else this.#failing = failedTry(this.#failing, errorText(error), this.#clock.now());
       this.#log('gmail.read-failed', { error: errorText(error), retryInSeconds: waitMs / 1000 });
     } finally {
       if (!this.#stopped && !this.#refused) {

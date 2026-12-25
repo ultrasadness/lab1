@@ -5,7 +5,8 @@
 [Unit]
 Description=The Assistant's bot
 After=docker.service network-online.target assistant-docker.socket
-Wants=network-online.target assistant-docker.socket
+# The tokens' check runs beside each start, so a token that died while the bot was down gets its notice (#70).
+Wants=network-online.target assistant-docker.socket assistant-token-check.service
 StartLimitIntervalSec=1h
 StartLimitBurst=10
 OnFailure=assistant-alert@bot.service
@@ -26,6 +27,7 @@ LoadCredential=newapi-key-registration:/etc/assistant/credentials/newapi-key-reg
 LoadCredential=newapi-key-mail:/etc/assistant/credentials/newapi-key-mail
 LoadCredential=personal-database-deploy-key:/etc/assistant/credentials/personal-database-deploy-key
 LoadCredential=healthchecks-ping-bot:/etc/assistant/credentials/healthchecks-ping-bot
+LoadCredential=healthchecks-ping-miner:/etc/assistant/credentials/healthchecks-ping-miner
 LoadCredential=bitwarden-api-key:/etc/assistant/credentials/bitwarden-api-key
 LoadCredential=bitwarden-master-password:/etc/assistant/credentials/bitwarden-master-password
 LoadCredential=gmail-client-secret:/etc/assistant/credentials/gmail-client-secret

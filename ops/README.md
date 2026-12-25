@@ -15,7 +15,7 @@ person runs on the VM is in #85 and #73.
 | `ops/backup` | The nightly backup of the live store and new-api |
 | `ops/firewall` | The browser container's host firewall: public internet only; and Pi's way to the forwarder |
 | `ops/docker-helper.ts`, `ops/run-pi.ts` | The root-owned Docker helper, and the bot's side of it |
-| `ops/alert.ts` | The alert when the bot or the backup gives up |
+| `ops/alert.ts` | The alert when the bot or the backup gives up, and the backup's ping when it ends well |
 | `ops/systemd/` | The units `ops/install` puts in `/etc/systemd/system` |
 | `ops/coding-sessions/` | Claude Code's and Codex's settings that keep coding sessions out of the credentials |
 | `ops/github-known-hosts` | GitHub's published ssh host keys, for the bot's ssh |
@@ -83,6 +83,18 @@ if it stops, or the VM reboots, it can't start again, since its unit needs what 
 `ops/token --check [<name>…]` checks those in place, and `ops/token --dry-run <name>` reads and checks a value
 without writing it.
 
+A check finds a token works, finds it DEAD, as when the service refused it with a 401, a 403, `invalid_grant` or
+`invalid_client`, or says COULDN'T CHECK, as when the service answered a 5xx or nothing, or `bw` isn't installed: that
+says nothing of the token (#70). `ops/token --check` exits 1 when one is dead, 3 when none is but one couldn't be
+checked, and 0 otherwise. Each check goes in the report the bot reads, `/var/lib/assistant-checks/tokens.json`
+(`health.tokenReport` in `config/assistant.json`), with no value of a token: the bot gives a token a check found dead
+its notice. `ops/token <name>` writes a placed token's passed check to the report before it restarts the bot, so the
+bot's notice of that token shrinks once it is back (`bot/README.md`).
+`assistant-token-check.service` runs `ops/token --check --daily` as root each morning at 07:30 Pacific and at every
+start of the bot: every token in place but `bitwarden-api-key` and `bitwarden-master-password`, since each check logs
+`bw` in from a new data folder, which Bitwarden counts as a new device and emails the account about. Their first failed
+use finds them dead instead.
+
 | Token | How it is obtained | Its check |
 |---|---|---|
 | `discord-bot-token` | the Developer Portal's Bot page | Discord's `/users/@me` |
@@ -93,7 +105,7 @@ without writing it.
 | `gmail-refresh-token` | a consent in Safari: open the link `ops/token` shows, signed in to the Signup mailbox's account, then paste the address Safari can't load | a refresh, exactly `gmail.readonly` and `gmail.compose`, and that it reads the Signup mailbox, `signupMailbox` |
 | `bitwarden-api-key` | the bot's Bitwarden account's personal API key: its `client_id`, then its `client_secret` | in a throwaway data folder, `bw` logs in with it |
 | `bitwarden-master-password` | the bot's Bitwarden account | in a throwaway data folder, `bw` logs in, unlocks with it and syncs, and the account must see only the *Registrations* collection |
-| `healthchecks-ping-bot`, `-miner`, `-backup`, `-weekly` | each check's ping URL on healthchecks.io; the bot's check has a 5-minute period and 10 minutes' grace | a log event on the check, which changes nothing else |
+| `healthchecks-ping-bot`, `-miner`, `-backup`, `-weekly` | each check's ping URL on healthchecks.io; the bot's check has a 5-minute period and 10 minutes' grace, and the Miner's and the backup's a day and 6 hours | a log event on the check, which changes nothing else |
 | `personal-database-deploy-key` | made on the VM: `ops/token` shows the public key to add to the repo's Deploy keys, with "Allow write access", then waits for Enter | `git ls-remote origin main` from the bot's checkout, through the key, and a push of nothing, which GitHub refuses a key added without write access |
 
 The deploy key's private half never leaves the VM (settled on #71): while GitHub is asked, it waits in a folder inside
@@ -133,7 +145,7 @@ one item, named `lab1 bw trial`, for the person to delete.
 
 The bot's unit hands over only the tokens the bot reads today: `discord-bot-token`, `producthunt-token`,
 `newapi-key-miner`, `newapi-key-registration`, `newapi-key-mail`, `personal-database-deploy-key`, `healthchecks-ping-bot`,
-`bitwarden-api-key`, `bitwarden-master-password`, `gmail-client-secret` and `gmail-refresh-token`. A later
+`healthchecks-ping-miner`, `bitwarden-api-key`, `bitwarden-master-password`, `gmail-client-secret` and `gmail-refresh-token`. A later
 ticket that reads another adds its `LoadCredential=` line to `ops/systemd/assistant.service`: `ops/test/token.test.ts`
 fails while the unit and the names the bot reads differ.
 
@@ -199,10 +211,13 @@ at once.
 | `assistant-firewall.service` | `ops/firewall apply`, before Docker starts |
 | `assistant-backup.timer`, `assistant-backup.service` | The backup, at 00:30 Pacific, or at boot when a night was missed |
 | `assistant-alert@.service` | The alert, for `bot` or `backup` |
+| `assistant-ping@.service` | The ping of a run that ended well, for `backup`, started by `assistant-backup.service` once the backup is done; one that fails starts `assistant-token-check.service`, so a ping URL healthchecks.io answers 404 gets its notice within minutes |
+| `assistant-token-check.timer`, `assistant-token-check.service` | `ops/token --check --daily`, at 07:30 Pacific and at every start of the bot, whose unit wants it |
 
 The Miner has no timer: the bot schedules it at 01:00 Pacific, and every start of the bot catches up a date missed
-while the VM was off (settled on #71). The weekly check's timer comes with #52, and the Miner's, the backup's and the
-weekly check's healthchecks.io pings with #70.
+while the VM was off (settled on #71). The bot pings the Miner's healthchecks.io check itself, once a catch-up leaves
+every date posted (#70). The backup's ping is a unit of its own, so a ping URL not yet in place, or a healthchecks.io
+out of reach, never fails the backup. The weekly check's timer and ping come with #52.
 
 ## The backup
 

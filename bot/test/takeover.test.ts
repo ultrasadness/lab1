@@ -11,6 +11,7 @@ import { approve, walkthroughPut, WITH_PASSWORD } from './harness/walkthrough-da
 import { finish, type FillTurn, type FillStep } from './harness/fake-model.ts';
 import { updateOf } from './harness/fake-discord.ts';
 import { until } from './harness/miner-day.ts';
+import { offDiscord } from './harness/discord-cut.ts';
 import { logged, registrationFile, standing, statusOf, tags, tapCard } from './harness/registration-views.ts';
 import type { FakePage } from './harness/fake-browser.ts';
 import type { Mail } from './harness/fake-gmail.ts';
@@ -247,6 +248,24 @@ test('a Takeover that ends with neither button by its 24-hour close counts as su
   assert.match(handoff!.text, /^<@\d+> \*\*Hand off · Codemind\*\*\nYour Takeover at a bot check on page 1 ended with neither Continue nor I submitted, so it counts as submitted: the account may exist\.\n1\. Open https:\/\/app\.codemindhq\.dev\/ and log in as `you\+codemind@gmail\.com`/);
   assert.match(registrationFile(world), /^- 2026-10-13 01:00 PT · \*\*handed off\*\*: your Takeover at a bot check on page 1 ended with neither Continue nor I submitted$/m);
   assert.deepEqual(world.browser.presses, []);
+});
+
+test('a Takeover whose close falls while the bot is off Discord waits until 2 hours after its return, whose card names it', async (t) => {
+  const world = await waiting(t);
+  await takeOver(world);
+  // Its close is due at 01:00 PDT Oct 13, 24 hours on.
+  await world.advanceTo('2026-10-13T06:58:00Z');
+  const back = await offDiscord(world);
+  await world.stepThrough('2026-10-13T09:00:00Z', 5);
+  assert.doesNotMatch(standing(world), /handed off/, 'no close while the person can’t answer');
+
+  await back();
+  assert.match(world.discord.cards(NEEDS_YOU).at(-1)!.text, /^- Registration \*\*Codemind\*\* in <#\d+> is taken over by you: the Takeover closes at 04:00 PT\.$/m);
+  await world.stepThrough('2026-10-13T10:55:00Z', 5);
+  assert.doesNotMatch(standing(world), /handed off/);
+  await world.advanceTo('2026-10-13T11:00:00Z');
+  await world.assistant.whenIdle();
+  assert.match(standing(world), /^\*\*handed off\*\* to you: your Takeover/);
 });
 
 test("an end the browser service can't take yet keeps the Takeover, and nothing is filled, until a later pass revokes the token", async (t) => {

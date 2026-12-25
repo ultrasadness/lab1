@@ -19,7 +19,8 @@ each wall, *stuck* fill run and failed page check, with its route: a Submit tap,
 #115 puts what a page newly asks for back to the person as an amended Walkthrough, whose Approval has that page filled
 again in the same session. #60 lets the person take a Registration's browser over from their phone, to get past a wall
 themselves. #66 lets the person correct a Dossier and add an Offer to it, and adds a re-Launch to its Product's
-Dossier.
+Dossier. #70 keeps it going through outages and dead tokens: it checks its parts and tokens, pauses only what a failed
+one is needed for, tells the person, and holds the closes while they can't answer.
 
 | Path | What it is |
 |---|---|
@@ -33,7 +34,11 @@ Dossier.
 | `bot/src/personal-database.ts` | The Personal database writer: one lock over fast-forward, write, commit and push, and the card when histories diverge (ADR 0012) |
 | `bot/src/status.ts` | Silent lines in the `#status` text channel |
 | `bot/src/needs-you.ts` | Cards in the `#needs-you` text channel, each mentioning the person |
-| `bot/src/health-ping.ts` | The healthchecks.io ping, every 5 minutes while the bot is logged in to Discord and its store takes a write |
+| `bot/src/health-ping.ts` | The healthchecks.io pings: the bot's, every 5 minutes while it is logged in to Discord and its store takes a write, and the Miner's |
+| `bot/src/parts.ts` | The parts the bot depends on, checked every 5 minutes, and the `#status` lines of one down for 10 minutes |
+| `bot/src/dead-tokens.ts`, `bot/src/token-report.ts` | Dead tokens: each one's notice in `#needs-you`, its morning reminder, and what goes on once it works; and the report of `ops/token`'s checks |
+| `bot/src/discord-returns.ts` | The bot's time on Discord: the closes held while it is off, and the message of each return |
+| `bot/src/tailscale.ts` | The card of each Tailscale key that expires within 14 days |
 | `bot/src/mail/` | The Signup mailbox: the Gmail API, the reader that records each mail in the ledger once, matching, the cap on bulk mail, the placeholders for Secrets, the cards of security alerts, and the mail runs that sort matched mail, with each kind's message, the queue for Reply drafts, Retry and Corrections of mail |
 | `bot/src/password-vault.ts` | The Password vault: `bw` run once per operation, the password the bot makes, the item it goes in, the item that replaces one a form refused, and the read of a password for a fill by reference |
 | `bot/src/secret-guard.ts` | The last door: each Secret the bot holds, looked for by its exact value in every model request, Discord message and commit, and the notice to replace it |
@@ -220,8 +225,8 @@ rows arrive.
 
 The bot reads `config/assistant.json` (or `$ASSISTANT_CONFIG`), and its tokens from `$CREDENTIALS_DIRECTORY`, as
 systemd's `LoadCredential=` hands them over: `discord-bot-token`, `producthunt-token`, one `newapi-key-<role>` per
-role, `personal-database-deploy-key`, the Personal database repo's deploy key, `healthchecks-ping-bot`, the ping
-URL of the bot's check on healthchecks.io, `bitwarden-api-key` and `bitwarden-master-password`, its Bitwarden
+role, `personal-database-deploy-key`, the Personal database repo's deploy key, `healthchecks-ping-bot` and
+`healthchecks-ping-miner`, the ping URLs of the bot's and the Miner's checks on healthchecks.io, `bitwarden-api-key` and `bitwarden-master-password`, its Bitwarden
 account's, and `gmail-client-secret` and `gmail-refresh-token`, the Gmail OAuth client and the Signup mailbox's refresh
 token.
 
@@ -431,8 +436,8 @@ notice below, and each mail's 1-minute window is measured from the latest of tho
 of them, its verification mail goes to the person, and the search starts at the Takeover. Mail that comes during a
 Takeover waits for its end, even one plain code was reading as the person took over, and no mail run reads it until
 Continue lets it go; nor does a Takeover begin once a verification mail is taken. A Takeover with neither by its 24-hour
-close, 24 hours after the Approval, or after the final press when it was taken over from the notice below, counts as
-submitted: the Registration is *handed off*, its session closed with its token, and its Handoff card says so. A
+close, 24 hours after the Approval, or after the final press when it was taken over from the notice below, and held
+while the bot is off Discord (under Run), counts as submitted: the Registration is *handed off*, its session closed with its token, and its Handoff card says so. A
 verification mail that comes later moves it on as one handed off for want of a mail does (settled by the person on
 #60). A Take over that crosses another, or a Hand off, or that the browser service answers too late, gives back any
 token no card shows.
@@ -443,7 +448,8 @@ and the password through AutoFill, naming its vault item, with **Done**, which m
 that started *handed off* for a terms ban, or was handed off for want of a verification mail, gets the same card (the
 latter settled by the person on #59). A card shrinks to one line once it is handled, or the Registration moves on.
 
-A Registration with nothing final pressed 24 hours after the Approval that started it closes as a Stop does, *abandoned*
+A Registration with nothing final pressed 24 hours after the Approval that started it, a close held while the bot is
+off Discord (under Run), closes as a Stop does, *abandoned*
 ("Closed after 24 hours; nothing was submitted") with **Start again**, in any state before the final press, *queued*
 and held on Bitwarden included (settled by the person on #59). If the same form is still showing on the same URL 10
 seconds after a final press that left the Registration *awaiting verification*, plain code posts a notice that it may
@@ -502,7 +508,8 @@ code across one box a digit, is put to the person: a card in `#needs-you` names 
 whether it is in Spam and why plain code didn't use it, and asks them to tap it in Gmail, or, if it has expired, to log
 in to the Product with the password AutoFill gives them and have it send a new one. **Done** shrinks it to one line,
 and the mail's arrival makes the Registration *registered* all the same. A Registration with no mail 24 hours after its
-final press, judged only once a read of the mailbox shows none came, is *handed off* ("submitted; no verification mail
+final press, judged only once a read of the mailbox shows none came, and held while the bot is off Discord (under Run),
+is *handed off* ("submitted; no verification mail
 yet"), its session closed, and never *abandoned*, since the account may exist. Its Handoff card says the form was
 submitted and asks the person to log in with the password AutoFill gives them, and have the Product send its
 verification mail again. A mail matched to it later moves it on
@@ -659,7 +666,7 @@ the person on #46). What new-api answers decides what follows:
 |---|---|
 | 429 | The provider is at its limit, for every role that lists it, until the reset time the error gives, or otherwise for `gateway.retryMinutes` |
 | 402 | The provider is out of balance, for every role that lists it, for `gateway.retryMinutes` |
-| 401 | It reads `GET /api/usage/token/` with that key. No quota left is *gateway quota spent*, for that role. Quota left means the provider refused its own key, so that `role@provider` name is failing. A key new-api refuses there too is dead: all of that role's providers are out, and #70 adds its notice to the `#status` line naming `ops/token` (settled by the person on #46). An answer it can't read goes back to the run |
+| 401 | It reads `GET /api/usage/token/` with that key. No quota left is *gateway quota spent*, for that role. Quota left means the provider refused its own key, so that `role@provider` name is failing. A key new-api refuses there too is dead: all of that role's providers are out, the `#status` line names `ops/token` (settled by the person on #46), and the key gets a dead token's notice, below. So does a provider's own key. An answer it can't read goes back to the run |
 | 403 `pre_consume_token_quota_failed` | *Gateway quota spent*, for that role: all its providers share its key (settled by the person on #46) |
 | 403 `insufficient_user_quota` | *Gateway quota spent*, for every role, since one new-api user holds every key (settled by the person on #46) |
 | 400, 404, 413 or 422 | The request's own fault: it goes back to the run, and no provider drops out |
@@ -757,5 +764,67 @@ Every 5 minutes the bot pings its check on healthchecks.io, at the URL in `healt
 is logged in to Discord and its store takes a write: it writes the time to the store first. A ping withheld gets a
 `health.ping-withheld` line saying why, and one healthchecks.io doesn't take a `health.ping-failed` line; neither is
 tried again before the next 5 minutes. The check has a 5-minute period and 10 minutes' grace, so 15 minutes without a
-ping sends the person an email that says only that the Assistant can't reach them on Discord (#26). The Miner's, the
-backup's and the weekly check's pings come with #70.
+ping sends the person an email that says only that the Assistant can't reach them on Discord (#26). Once a catch-up
+leaves the latest date's list out and no date in its window waiting, the bot pings the Miner's check too, at the URL in
+`healthchecks-ping-miner` (#70). The nightly backup pings its own check (`ops/README.md`), and the weekly check's ping
+comes with #52. Each check's period and grace are set on healthchecks.io: a day and 6 hours for the Miner's and the
+backup's. A ping URL healthchecks.io answers 404 is a dead token, below.
+
+The bot checks its parts at start and every 5 minutes (#26, #70): the browser service, by its health check; new-api,
+by any answer to `GET /models`; GitHub, by whether the Personal database's latest sync reached it; Gmail, by whether
+the Signup mailbox's latest read went through; and healthchecks.io, by whether the latest ping did. A part still down
+10 minutes after its first failed check gets one silent `#status` line saying what it paused, such as
+`Dossiers, Walkthroughs and Registrations paused: browser service down since 10:05 PT (socket hang up)`, and one when
+it is back; a shorter outage gets neither. GitHub, Gmail and healthchecks.io report how their own latest try went, so after a
+restart each keeps its record until its first try. `part.down` and `part.back` lines log each, and a `part.unsaved` line
+one the store couldn't take, for the next check to record.
+
+A token a service refuses is dead (#25, #70). The bot finds it at its first failed use: Product Hunt's 401;
+Google's `invalid_grant` for the refresh token, or `invalid_client` for the client; Bitwarden refusing the API key or
+the master password, but not Bitwarden out of reach; new-api refusing a role's key; a provider refusing its own key, a
+401 while the role's key has quota left; GitHub's `Permission denied (publickey)` for the deploy key; and healthchecks.io's
+404 for a ping URL. It also reads the report of `ops/token`'s checks, at `health.tokenReport`, at start and every 5
+minutes: a token a check found dead after the bot last saw it work is dead, one a later check found working works, and
+one the check couldn't ask changes nothing (`ops/README.md`). Each dead token gets one card in `#needs-you`, naming it,
+what it paused and the `ops/token` command that replaces it, or for a provider's own key the new-api channel to change;
+one Discord refuses goes again at the next 5 minutes. Each morning at `health.morningAt`, or at a start after it, a card
+dead since an earlier day gets a one-line reply mentioning the person, the day before's deleted, and its footer says
+since when (settled by the person on #70). Once the token works again, at
+its next good use or at a check after `ops/token` placed it, the card shrinks to one line, its reply is deleted, and
+what it paused goes on. A Signup mailbox read is a good use of the Gmail tokens only on an access token Google gave
+after they were found dead, since an earlier one outlasts them by up to an hour. A dead Discord token never gets here: the bot can't post, and its ping stops, so it reaches the
+person as the healthchecks.io email.
+
+Only what needs the token pauses (#25):
+
+| Dead token | What pauses |
+|---|---|
+| `gmail-refresh-token` or `gmail-client-secret` | Every Registration's submit: one queued takes no session, and one under way stops before its final press, its status `Waiting: the Gmail token is dead, so no form is submitted until it works`; a press under way is still settled. The Signup mailbox's reads fail until it works. A 24-hour close or a hand-off due meanwhile, or within 2 hours after, waits until those 2 hours end |
+| `bitwarden-api-key` or `bitwarden-master-password` | Approvals of Walkthroughs with a password field, and fills by reference: the bot offers Bitwarden no token it refused, so a wrong master password isn't tried again until `ops/token` replaces it |
+| `producthunt-token` | The Miner skips each date, asking Product Hunt nothing, and the 06:00 PT late line names the token; once it works, a catch-up judges the dates still in the window |
+| `newapi-key-<role>` | That role's runs, as its drop-out above already has them wait |
+| A provider's own key | Nothing: each role on it fails over to its next provider, if it has one |
+| `personal-database-deploy-key` | Nothing: commits stay in the checkout, and go to GitHub once it works |
+| A `healthchecks-ping-…` URL | Nothing, but its check can't tell the person when what it watches stops |
+
+`token.dead`, `token.works` and `token.reminded` lines log each, and a `token.report-unread` line a report the bot
+couldn't read.
+
+At start and each morning, the bot reads `tailscale status --json` (`health.tailscale`), and each machine on the
+tailnet whose key expires within 14 days gets one card in `#needs-you`, naming it as the admin console does, by its
+MagicDNS name, once for that expiry, saying what it cuts off
+and how to keep it (#26). A `tailscale.warned` line logs each card, and a `tailscale.unread` line a status it couldn't
+read.
+
+While the bot is off Discord the person can't answer it, so the closes that end a wait on them hold: a Registration's
+24-hour close, a Takeover's close, and a verification's hand-off (#25, #70). The bot keeps when it was last on
+Discord, every 5 minutes and at a stop, and a login after more than 15 minutes off is a return (settled by the person
+on #70), after an outage of Discord's gateway or a bot that was down alike. A close due while the bot was off, or within 2 hours of
+the return, waits until those 2 hours end. The return gets one card in `#needs-you` listing what waits on the person,
+soonest first, with when each lapses, closes or is handed off, as many as Discord's 4,000 characters take and a line
+counting the rest; or one silent `#status` line when nothing does. Either goes again at the next 5 minutes if Discord
+refuses it. A `discord.returned`
+line logs each return, and a `discord.on-unsaved` line a time on Discord the store couldn't take. A dead Gmail token
+holds a Registration's 24-hour close and a verification's hand-off the same way, until 2 hours after it works again, since
+the Registration couldn't be submitted, nor its mail read, meanwhile; the Takeover's close waits only on Discord (settled
+by the person on #70).

@@ -85,6 +85,18 @@ export class FakeProductHunt {
     await new Promise<void>((resolve) => this.#server.close(() => resolve()));
   }
 
+  /** Unauthorized requests: each answered 401 before anything is read, as a token Product Hunt doesn't take is. */
+  refusals = 0;
+
+  /**
+   * The developer token stops working, as when the person regenerates it on Product Hunt's API dashboard; and the new
+   * one, which `ops/token producthunt-token` places. A request with the old one answers 401, as below.
+   */
+  newToken(): string {
+    this.#token = `product-hunt-token-${Date.now()}`;
+    return this.#token;
+  }
+
   /** Serves `posts` as Featured Launches, featured at `featuredAt`, in this order of rank. */
   addFeatured(posts: FixturePost[], featuredAt: string): void {
     for (const post of posts) this.#served.push({ post, featured: true, at: featuredAt, created: this.#served.length });
@@ -118,6 +130,7 @@ export class FakeProductHunt {
     };
     if (req.method !== 'POST' || !req.url?.startsWith('/v2/api/graphql')) return reply(404, { error: 'not_found' });
     if (req.headers.authorization !== `Bearer ${this.#token}`) {
+      this.refusals += 1;
       return reply(401, { error: 'invalid_oauth_token', error_description: 'The access token is invalid' });
     }
     const { query, variables = {} } = JSON.parse(raw) as { query: string; variables?: Record<string, unknown> };

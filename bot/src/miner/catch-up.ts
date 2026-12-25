@@ -48,13 +48,15 @@ export function lateLine(input: {
   date: string;
   /** Its spent Miner budget, if that holds it up. */
   heldByBudget?: BudgetHold;
+  /** Whether it waits for Product Hunt's token to work again (#70). */
+  heldByToken?: boolean;
   /** The Retry it waits on, if it waits on one, and the post its notice is in. */
   waiting?: { retry: MinerRetry; threadId: string | null };
   problem: string | null;
   retryMinutes: number;
   catchUp: CatchUp;
 }): string {
-  const { date, heldByBudget: held, waiting, problem, retryMinutes, catchUp } = input;
+  const { date, heldByBudget: held, heldByToken, waiting, problem, retryMinutes, catchUp } = input;
   const leaves = leavesWindow(date, catchUp);
   const until = shortTime(leaves);
   const late = `Miner: ${dayLabel(date)}'s list is late`;
@@ -67,6 +69,9 @@ export function lateLine(input: {
     const launches = `${share} Featured Launches wait to be judged`;
     const retry = waiting ? ` It waits on Retry${where} too.` : '';
     return `${late}: ${spent}, so ${launches} until the Miner budget is raised.${retry} The date leaves ${window} at ${until}.`;
+  }
+  if (heldByToken) {
+    return `${late}: Product Hunt's token is dead, so the Miner skips it until \`sudo ops/token producthunt-token\` replaces it, and the catch-up then judges it. The date leaves ${window} at ${until}.`;
   }
   if (waiting) {
     return `${late}: it waits on Retry${where}, because ${cappedText(waiting.retry)}. The date leaves ${window} at ${until}.`;

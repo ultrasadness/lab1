@@ -18,7 +18,7 @@ interface Signal {
 }
 
 /** Runs the alert for the bot's check, against a healthchecks.io that answers 500 to its first `failures` signals. */
-async function alert(t: TestContext, failures: number): Promise<{ code: number | null; out: string; signals: Signal[] }> {
+async function alert(t: TestContext, failures: number, mode: string[] = []): Promise<{ code: number | null; out: string; signals: Signal[] }> {
   const signals: Signal[] = [];
   const server = createServer((req, res) => {
     let body = '';
@@ -35,7 +35,7 @@ async function alert(t: TestContext, failures: number): Promise<{ code: number |
   t.after(() => rmSync(credentials, { recursive: true, force: true }));
   writeFileSync(join(credentials, 'ping'), `http://127.0.0.1:${(server.address() as AddressInfo).port}/hc/bot-uuid\n`);
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [ALERT, 'bot'], { env: { ...process.env, CREDENTIALS_DIRECTORY: credentials }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [ALERT, 'bot', ...mode], { env: { ...process.env, CREDENTIALS_DIRECTORY: credentials }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
     child.stderr.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
@@ -59,4 +59,11 @@ test('a healthchecks.io that fails is tried again, up to three times in all', as
   assert.equal(always.code, 1);
   assert.equal(always.signals.length, 3);
   assert.match(always.out, /answered 500 for the bot check \(try 3 of 3\)/);
+});
+
+test('with --success it pings the check instead, as a unit whose run ended well does', async (t) => {
+  const ran = await alert(t, 1, ['--success']);
+  assert.equal(ran.code, 0, ran.out);
+  assert.deepEqual(ran.signals.map((s) => [s.method, s.path, s.body]), [['POST', '/hc/bot-uuid', ''], ['POST', '/hc/bot-uuid', '']]);
+  assert.match(ran.out, /Pinged the bot check\./);
 });

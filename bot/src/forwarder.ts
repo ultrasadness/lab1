@@ -168,7 +168,7 @@ export async function startForwarder(options: {
       if (fault.kind !== 'unauthorized') return dropOut(fault);
       const quota = await quotaOf(run.role);
       if (quota === 'spent') return dropOut({ kind: 'quota', everyRole: false });
-      if (quota === 'left') return dropOut({ kind: 'failing', detail: 'its own key refused, 401' });
+      if (quota === 'left') return dropOut({ kind: 'failing', detail: 'its own key refused, 401', ownKey: true });
       if (quota === 'refused') return dropOut({ kind: 'key' });
       // Nothing says why, so this goes back to the run as it came.
       options.log('forwarder.key-unread', { runId: run.runId, role: run.role });

@@ -191,7 +191,7 @@ async function startBot(machine: Vm): Promise<Ran> {
   machine.land();
   await install(machine, '--personal-database', 'git@github.com:person/personal-database.git');
   deployKey(machine);
-  for (const name of ['discord-bot-token', 'producthunt-token', 'newapi-key-miner', 'newapi-key-registration', 'newapi-key-mail', 'healthchecks-ping-bot', 'bitwarden-api-key', 'bitwarden-master-password', 'gmail-client-secret', 'gmail-refresh-token']) {
+  for (const name of ['discord-bot-token', 'producthunt-token', 'newapi-key-miner', 'newapi-key-registration', 'newapi-key-mail', 'healthchecks-ping-bot', 'healthchecks-ping-miner', 'bitwarden-api-key', 'bitwarden-master-password', 'gmail-client-secret', 'gmail-refresh-token']) {
     writeFileSync(join(machine.root, 'etc/assistant/credentials', name), 'dummy', { mode: 0o600 });
   }
   return install(machine);
@@ -227,8 +227,8 @@ test('a first install puts everything in place, and a second changes nothing', a
   assert.equal(readFileSync(join(machine.root, 'etc/codex/requirements.toml'), 'utf8'), readFileSync(join(REPO, 'ops/coding-sessions/codex-requirements.toml'), 'utf8'));
 
   const log = machine.log();
-  for (const unit of ['assistant-firewall.service', 'assistant-docker.socket', 'assistant-backup.timer', 'assistant.service']) assert.match(log, new RegExp(`^systemctl enable --quiet ${unit}$`, 'm'));
-  for (const unit of ['assistant-docker.socket', 'assistant-backup.timer', 'assistant-firewall.service']) assert.match(log, new RegExp(`^systemctl start ${unit}$`, 'm'));
+  for (const unit of ['assistant-firewall.service', 'assistant-docker.socket', 'assistant-backup.timer', 'assistant-token-check.timer', 'assistant.service']) assert.match(log, new RegExp(`^systemctl enable --quiet ${unit}$`, 'm'));
+  for (const unit of ['assistant-docker.socket', 'assistant-backup.timer', 'assistant-token-check.timer', 'assistant-firewall.service']) assert.match(log, new RegExp(`^systemctl start ${unit}$`, 'm'));
   // The firewall is in before the browser's container starts.
   assert.ok(log.indexOf('systemctl start assistant-firewall.service') < log.indexOf(' up --detach'), log);
   assert.match(
@@ -247,10 +247,11 @@ test('a first install puts everything in place, and a second changes nothing', a
   assert.doesNotMatch(first.out, /The running bot/, 'no bot is running yet');
   assert.match(first.out, /^ {2}- config\/assistant\.json: discord\.personUserId must be the person's Discord user id$/m);
   assert.match(first.out, /^ {2}- discord-bot-token: ops\/token discord-bot-token$/m);
-  // The bot pings its own check, so it waits on that ping URL too; without the ping URLs, the alerts can't go out.
+  // The bot pings its own check and the Miner's, so it waits on those ping URLs too; without the ping URLs, the alerts
+  // can't go out.
   assert.match(
     first.out,
-    /^ {2}- healthchecks-ping-bot: ops\/token healthchecks-ping-bot\n {2}- bitwarden-api-key: ops\/token bitwarden-api-key\n {2}- bitwarden-master-password: ops\/token bitwarden-master-password\n {2}- gmail-client-secret: ops\/token gmail-client-secret\n {2}- gmail-refresh-token: ops\/token gmail-refresh-token\nThe alerts, when the bot or the backup gives up, wait on:\n {2}- healthchecks-ping-backup: ops\/token healthchecks-ping-backup\n {2}- healthchecks-ping-bot: ops\/token healthchecks-ping-bot$/m,
+    /^ {2}- healthchecks-ping-bot: ops\/token healthchecks-ping-bot\n {2}- healthchecks-ping-miner: ops\/token healthchecks-ping-miner\n {2}- bitwarden-api-key: ops\/token bitwarden-api-key\n {2}- bitwarden-master-password: ops\/token bitwarden-master-password\n {2}- gmail-client-secret: ops\/token gmail-client-secret\n {2}- gmail-refresh-token: ops\/token gmail-refresh-token\nThe alerts, when the bot or the backup gives up, wait on:\n {2}- healthchecks-ping-backup: ops\/token healthchecks-ping-backup\n {2}- healthchecks-ping-bot: ops\/token healthchecks-ping-bot$/m,
   );
 
   const second = await install(machine);

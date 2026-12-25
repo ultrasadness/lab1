@@ -56,6 +56,18 @@ interface Post {
 }
 
 const MAX_RATE_LIMIT_WAITS = 2;
+
+/**
+ * Product Hunt refused the token outright (#70): a 401, as the settled rule on #70 names. A 403 says nothing of it, as
+ * #85 saw one while the proxy was down, and fails the read like any other answer.
+ */
+export class ProductHuntTokenRefused extends Error {
+  readonly why: string;
+  constructor(status: number) {
+    super(`Product Hunt refused its token (${status})`);
+    this.why = `Product Hunt refused it (${status})`;
+  }
+}
 const MAKER_COMMENT_CHARS = 2000;
 /** How many of a Launch's Maker comments are kept, in their order, for its Dossier. */
 const MAKER_COMMENTS_KEPT = 10;
@@ -138,6 +150,7 @@ export class ProductHunt {
         await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
         continue;
       }
+      if (response.status === 401) throw new ProductHuntTokenRefused(response.status);
       if (!response.ok) throw new Error(`Product Hunt answered ${response.status}`);
       this.#keepRaw(body, date);
       const parsed = JSON.parse(body) as { data?: unknown; errors?: { message: string }[] };

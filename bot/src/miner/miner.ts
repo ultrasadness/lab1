@@ -24,7 +24,8 @@ import { errorText, type Log } from '../log.ts';
 import type { PersonalDatabase } from '../personal-database.ts';
 import { addDays, dayLabel, nextDate, pacificDate, pacificDay, pacificInstant, pacificTime } from '../pacific.ts';
 import type { PiRunner, RunResult } from '../pi-runs.ts';
-import type { ProductHunt } from '../product-hunt.ts';
+import { ProductHuntTokenRefused, type ProductHunt } from '../product-hunt.ts';
+import type { TokenWatch } from '../dead-tokens.ts';
 import { NoProviderLeft } from '../providers.ts';
 import type { Status } from '../status.ts';
 import type { CappedRun, Launch, Store } from '../store.ts';
@@ -33,6 +34,9 @@ import { drawDayLine, outcomeOf } from './day-line.ts';
 import { renderDroppedPost, renderRetryNotice, renderWaitingPost } from './day-post.ts';
 import { dayFileOf, dayLaunches, dayPostOf, reLaunchOfRegistered, rewriteDayPost, type ProviderLabel } from './day-view.ts';
 import { judgingPrompt, readJudgment } from './judging.ts';
+
+/** Product Hunt's token, by its name in the credentials folder. */
+const PRODUCT_HUNT_TOKEN = 'producthunt-token';
 
 export class Miner {
   #config: Config;
@@ -48,6 +52,7 @@ export class Miner {
   /** Dates whose latest pass ran into a problem. */
   #troubled = new Set<string>();
   #providerLabel: ProviderLabel;
+  #tokens: TokenWatch;
 
   constructor(options: {
     config: Config;
@@ -59,9 +64,12 @@ export class Miner {
     personalDatabase: PersonalDatabase;
     dossiers: Dossiers;
     providerLabel: ProviderLabel;
+    /** Whether Product Hunt's token is dead, and what each use of it found (#70). */
+    tokens: TokenWatch;
     clock: Clock;
     log: Log;
   }) {
+    this.#tokens = options.tokens;
     this.#providerLabel = options.providerLabel;
     this.#config = options.config;
     this.#store = options.store;
@@ -114,8 +122,9 @@ export class Miner {
     const dossiersLeft = await this.#retryDossiers(pacificInstant(latest, this.#config.miner.startsAt));
     const unshownLeft = await this.#showRetriedDossiers();
     await this.noteLate();
-    // A date held by its Miner budget can go on only once it is raised, which takes a restart.
-    return dossiersLeft || unshownLeft || this.dossiersWaiting() || this.#unfinished(window).some((date) => !this.#heldByBudget(date));
+    // A date held by its Miner budget can go on only once it is raised, which takes a restart, and one held by a dead
+    // Product Hunt token once that works again, which starts a catch-up of its own.
+    return dossiersLeft || unshownLeft || this.dossiersWaiting() || this.#unfinished(window).some((date) => !this.#heldByBudget(date) && !this.#heldByToken(date));
   }
 
   /**
@@ -176,6 +185,11 @@ export class Miner {
     return left;
   }
 
+  /** Whether the latest date's list is out, and no date in the window waits: the Miner's check is pinged then (#70). */
+  windowPosted(): boolean {
+    const window = catchUpWindow(this.#clock.now(), this.#config.miner);
+    return this.posted(window.at(-1)!) && this.#unfinished(window).length === 0;
+  }
 
   /** Dates in the window, taken on and not yet posted. */
   #unfinished(window: string[]): string[] {
@@ -223,6 +237,7 @@ export class Miner {
       const line = lateLine({
         date,
         heldByBudget: this.#heldByBudget(date),
+        heldByToken: this.#heldByToken(date),
         waiting: retry && { retry, threadId: this.#store.dayPost(date).threadId },
         problem: day.problem,
         retryMinutes,
@@ -251,6 +266,11 @@ export class Miner {
     const launches = this.#store.launchesFor(date) ?? [];
     const waiting = launches.filter((l) => !this.#store.hasJudgment(l.postId)).length;
     return spent && waiting > 0 ? { ...spent, waiting, featured: launches.length } : undefined;
+  }
+
+  /** Whether the date waits for Product Hunt's token to work again: its Launches are still to be read, and it is dead. */
+  #heldByToken(date: string): boolean {
+    return !this.#store.launchesFor(date) && this.#tokens.isDead(PRODUCT_HUNT_TOKEN);
   }
 
   #problem(date: string, problem: string): void {
@@ -310,13 +330,22 @@ export class Miner {
   async #launches(date: string): Promise<Launch[] | undefined> {
     const known = this.#store.launchesFor(date);
     if (known) return known;
+    // While its token is dead the Miner skips the date, and asks Product Hunt nothing (#25).
+    if (this.#tokens.isDead(PRODUCT_HUNT_TOKEN)) {
+      this.#problem(date, "Product Hunt's token is dead");
+      return undefined;
+    }
     let launches: Launch[];
     try {
       launches = await this.#productHunt.featuredLaunches(date);
     } catch (error) {
-      this.#problem(date, `Product Hunt didn't answer (${errorText(error)})`);
+      if (error instanceof ProductHuntTokenRefused) {
+        this.#tokens.dead(PRODUCT_HUNT_TOKEN, error.why);
+        this.#problem(date, "Product Hunt's token is dead");
+      } else this.#problem(date, `Product Hunt didn't answer (${errorText(error)})`);
       return undefined;
     }
+    this.#tokens.works(PRODUCT_HUNT_TOKEN);
     // Product Hunt features Launches every day, so an empty answer is a fault, not the date's set: keep nothing
     // and read the date again next time.
     if (launches.length === 0) {

@@ -33,6 +33,7 @@ import { shortTime } from '../pacific.ts';
 import type { Store, StoredRegistration, VerificationWay } from '../store.ts';
 import { hasPasswordField, type Walkthrough } from '../walkthrough/walkthrough.ts';
 import { NOT_PRESSED, SETTLE, settledSnapshot } from './registrations.ts';
+import type { Waiting } from '../discord-returns.ts';
 
 /** How long after the final press a mail may come for plain code to use it. */
 const WINDOW_MS = 60_000;
@@ -89,6 +90,7 @@ export class Verifications {
   /** The reads 10 seconds after a final press that are due, each by what cancels it. */
   #stillTimers = new Set<() => void>();
   #stopped = false;
+  #closeTime: (due: Date) => Date;
 
   constructor(options: {
     store: Store;
@@ -101,9 +103,12 @@ export class Verifications {
     plainWork(work: () => Promise<void>): void;
     /** Called once a Registration takes its verification mail, so that the mail its mail runs passed over goes on (#61). */
     taken(): void;
+    /** When a hand-off due then may happen: later while the bot is off Discord or a Gmail token is dead, or just after (#70). */
+    closeTime(due: Date): Date;
     clock: Clock;
     log: Log;
   }) {
+    this.#closeTime = options.closeTime;
     this.#store = options.store;
     this.#browser = options.browser;
     this.#content = options.content;
@@ -322,7 +327,22 @@ export class Verifications {
       this.#taken();
       return this.#goOn(productId, content);
     }
-    if (r.state === 'awaiting-verification' && this.#clock.now().getTime() - Date.parse(anchor) >= HAND_OFF_MS) await this.#handOff(r);
+    if (r.state === 'awaiting-verification' && this.#handOffAt(r).getTime() <= this.#clock.now().getTime()) await this.#handOff(r);
+  }
+
+  /** When a Registration awaiting verification is handed to the person: 24 hours on, held while they couldn't answer (#70). */
+  #handOffAt(r: StoredRegistration): Date {
+    return this.#closeTime(new Date(Date.parse(this.#anchor(r)) + HAND_OFF_MS));
+  }
+
+  /** Each Registration waiting for its verification mail, and when it is handed off: for a return to Discord's card (#70). */
+  waiting(): Waiting[] {
+    return this.#store.registrationsIn(['awaiting-verification']).map((r) => ({
+      kind: 'verification' as const,
+      product: this.#walkthrough(r).product,
+      threadId: this.#store.product(r.productId)?.threadId ?? null,
+      at: this.#handOffAt(r),
+    }));
   }
 
   /** How plain code uses a mail holding a code or link, or why it is put to the person: every condition it fails, in order. */

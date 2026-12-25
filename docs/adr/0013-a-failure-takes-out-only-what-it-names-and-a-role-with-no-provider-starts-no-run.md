@@ -8,7 +8,7 @@ English | [中文](0013-a-failure-takes-out-only-what-it-names-and-a-role-with-n
 
 - **Any failure takes out the whole provider:** one `#status` line per provider, as ADR 0011 has it, but a name with no channel would stop every role on that provider, 30 minutes at a time.
 - **Strictly the role's order:** no request goes out of order, but a provider further down is asked only when every one above it is out, so a top-up goes unnoticed and its card stays up.
-- **A probe of a provider that is due:** a request of its own, where the next real request costs nothing extra. The daily probe is the work of [Keep running through outages and dead tokens](https://github.com/ultrasadness/lab1/issues/70).
+- **A probe of a provider that is due:** a request of its own, where the next real request costs nothing extra. The daily probe is the work of [Ship changes only through gated upgrades](https://github.com/ultrasadness/lab1/issues/72), which #70 left it to (settled by the person on #70).
 - **Three failures in a row before a name drops out:** kinder to a one-off 5xx, which on a role with one provider costs a run. No upstream 5xx showed in the 10 days to 2026-11-09, so this stays the fallback.
 - **Runs that start and fail with no provider left, and count:** what #100 settled, since the bot couldn't tell such a run from a Dossier's own failure. The forwarder now can, and counting cost that hand edit.
 - **A dead role key left to #70:** runs would go on failing and spending tries until it is built.

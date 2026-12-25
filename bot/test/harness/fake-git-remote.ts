@@ -114,6 +114,18 @@ export class FakeGitRemote {
     return git(this.#bare, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/').split('\n').filter(Boolean);
   }
 
+  /**
+   * The person adds a new deploy key on GitHub and deletes the old one, which GitHub then refuses as any key it doesn't
+   * know: "Permission denied (publickey)". Returns the new key, for `ops/token personal-database-deploy-key` to place.
+   */
+  newDeployKey(): string {
+    const file = join(this.#state, STATE_FILE);
+    const state = JSON.parse(readFileSync(file, 'utf8')) as FakeSshState;
+    state.deployKey = `-----BEGIN OPENSSH PRIVATE KEY-----\na new deploy key, ${Date.now()}\n-----END OPENSSH PRIVATE KEY-----\n`;
+    writeFileSync(file, JSON.stringify(state));
+    return state.deployKey;
+  }
+
   /** While true, GitHub refuses every push. */
   set refusePushes(refuse: boolean) {
     const flag = join(this.#state, REFUSE_PUSHES_FILE);

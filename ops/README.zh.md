@@ -11,7 +11,7 @@
 | `ops/backup` | 实时存储和 new-api 的夜间备份 |
 | `ops/firewall` | 浏览器容器的主机防火墙：只能访问公共互联网；以及 Pi 通往 forwarder 的路 |
 | `ops/docker-helper.ts`, `ops/run-pi.ts` | 归 root 所有的 Docker 辅助程序，以及它在机器人这一侧的部分 |
-| `ops/alert.ts` | 机器人或备份放弃时发出的告警 |
+| `ops/alert.ts` | 机器人或备份放弃时发出的告警，以及备份顺利结束时的 ping |
 | `ops/systemd/` | `ops/install` 放进 `/etc/systemd/system` 的单元 |
 | `ops/coding-sessions/` | Claude Code 和 Codex 的设置，让编码会话碰不到凭据 |
 | `ops/github-known-hosts` | GitHub 公布的 ssh 主机密钥，供机器人的 ssh 使用 |
@@ -52,6 +52,8 @@
 
 `sudo ops/token <name>` 不回显地读取值，用一次无害的调用检查它，只有检查通过后才写入 `/etc/assistant/credentials/<name>`（归 root 所有，权限 600），并重启读取它的服务。检查不通过的值什么也不会改变。只有当机器人读取的每个令牌都已就位、Personal database 也已检出时，机器人才会重启；在那之前，`ops/token` 会说明它还在等什么。这期间运行中的机器人继续跑它启动时的代码，而它一旦停止或 VM 重启，就起不来了，因为它的单元缺了这些启动不了，`ops/install` 也会这样提示。`ops/token --list` 列出每个令牌，`ops/token --check [<name>…]` 检查已就位的令牌，`ops/token --dry-run <name>` 读取并检查一个值，但不写入。
 
+一次检查要么发现令牌可用，要么发现它 DEAD，比如服务用 401、403、`invalid_grant` 或 `invalid_client` 拒绝了它，要么说 COULDN'T CHECK，比如服务回答了 5xx 或什么都没回答，或者 `bw` 没装：这说明不了令牌的任何事（#70）。有令牌失效时 `ops/token --check` 以 1 退出，没有失效但有令牌检查不了时以 3 退出，否则以 0 退出。每次检查都写进机器人读取的报告 `/var/lib/assistant-checks/tokens.json`（`config/assistant.json` 里的 `health.tokenReport`），不含任何令牌的值：检查发现失效的令牌，机器人发出它的通知；`ops/token <name>` 在重启机器人之前，把放好的令牌通过的那次检查写进报告，所以机器人回来后，那个令牌的通知就会缩成一行（`bot/README.md`）。`assistant-token-check.service` 每天早上太平洋时间 07:30 和机器人每次启动时，以 root 运行 `ops/token --check --daily`：检查除 `bitwarden-api-key` 和 `bitwarden-master-password` 之外每个已就位的令牌，因为每次检查都让 `bw` 从一个新的数据文件夹登录，Bitwarden 把它当作新设备，并给账号发邮件。这两个改由它们第一次用失败时发现失效。
+
 | 令牌 | 怎么获得 | 它的检查 |
 |---|---|---|
 | `discord-bot-token` | Developer Portal 的 Bot 页面 | Discord 的 `/users/@me` |
@@ -62,7 +64,7 @@
 | `gmail-refresh-token` | 在 Safari 里授权一次：登录 Signup mailbox 的账号，打开 `ops/token` 显示的链接，再把 Safari 打不开的那个地址粘贴回来 | 刷新一次，权限恰好是 `gmail.readonly` 和 `gmail.compose`，并且它读取的是 Signup mailbox，即 `signupMailbox` |
 | `bitwarden-api-key` | 机器人的 Bitwarden 账号的个人 API 密钥：先是它的 `client_id`，再是它的 `client_secret` | 在一个一次性的数据目录里，`bw` 用它登录 |
 | `bitwarden-master-password` | 机器人的 Bitwarden 账号 | 在一个一次性的数据目录里，`bw` 登录、用它解锁并同步，账号必须只能看到 *Registrations* 集合 |
-| `healthchecks-ping-bot`, `-miner`, `-backup`, `-weekly` | healthchecks.io 上每个检查的 ping URL；机器人那个检查的周期是 5 分钟，宽限 10 分钟 | 在这个检查上记一条日志事件，其他什么都不改 |
+| `healthchecks-ping-bot`, `-miner`, `-backup`, `-weekly` | healthchecks.io 上每个检查的 ping URL；机器人那个检查的周期是 5 分钟，宽限 10 分钟，Miner 和备份的是一天和 6 小时 | 在这个检查上记一条日志事件，其他什么都不改 |
 | `personal-database-deploy-key` | 在 VM 上生成：`ops/token` 显示公钥，把它加到仓库的 Deploy keys 里，勾上 "Allow write access"，然后它等你按回车 | 在机器人的 checkout 里通过这把密钥运行 `git ls-remote origin main`，再做一次什么都不推的推送，没有写权限的密钥会被 GitHub 拒绝 |
 
 deploy key 的私钥从不离开 VM（在 #71 上确定）：在询问 GitHub 期间，它待在凭据目录里面的一个目录里，即使 SSH 会话断开，这个目录也会被删除。试了五次 GitHub 仍然拒绝的密钥，什么也不会改变：从仓库里删掉它，再运行一次 `ops/token`。CPA 的 ChatGPT 登录，也就是粘贴那个打不开的 `localhost:1455` 地址，随 CPA 本身在 #72 里到来。
@@ -84,7 +86,7 @@ node -e 'const t=require("fs").readFileSync(process.env.HOME+"/lab1-gmail-spike/
 
 `sudo ops/bitwarden/trial` 在真实账号上运行机器人的 `bw` 命令：它创建一个条目再读回来，遇到第一个机器人用不了的答复就报 TRIAL FAILED，而且不打印任何值。每次运行只要走到创建这一步，就会留下一个名为 `lab1 bw trial` 的条目，由这个人删除。
 
-机器人的单元只交付机器人现在读取的令牌：`discord-bot-token`、`producthunt-token`、`newapi-key-miner`、`newapi-key-registration`、`newapi-key-mail`、`personal-database-deploy-key`、`healthchecks-ping-bot`、`bitwarden-api-key`、`bitwarden-master-password`、`gmail-client-secret` 和 `gmail-refresh-token`。之后读取别的令牌的 ticket，会在 `ops/systemd/assistant.service` 里加上它的 `LoadCredential=` 一行：只要这个单元和机器人读取的名字不一致，`ops/test/token.test.ts` 就会失败。
+机器人的单元只交付机器人现在读取的令牌：`discord-bot-token`、`producthunt-token`、`newapi-key-miner`、`newapi-key-registration`、`newapi-key-mail`、`personal-database-deploy-key`、`healthchecks-ping-bot`、`healthchecks-ping-miner`、`bitwarden-api-key`、`bitwarden-master-password`、`gmail-client-secret` 和 `gmail-refresh-token`。之后读取别的令牌的 ticket，会在 `ops/systemd/assistant.service` 里加上它的 `LoadCredential=` 一行：只要这个单元和机器人读取的名字不一致，`ops/test/token.test.ts` 就会失败。
 
 ### new-api 的渠道和角色密钥
 
@@ -116,8 +118,10 @@ forwarder 向 new-api 请求一个角色的模型时，用的名字是 `<role>@<
 | `assistant-firewall.service` | 在 Docker 启动之前运行 `ops/firewall apply` |
 | `assistant-backup.timer`, `assistant-backup.service` | 备份，在太平洋时间 00:30 运行；某晚错过时，在开机时补上 |
 | `assistant-alert@.service` | 告警，用于 `bot` 或 `backup` |
+| `assistant-ping@.service` | 顺利结束的一次运行的 ping，用于 `backup`，备份完成后由 `assistant-backup.service` 启动；ping 失败时会拉起 `assistant-token-check.service`，所以 healthchecks.io 回答 404 的 ping URL 几分钟内就会得到通知 |
+| `assistant-token-check.timer`, `assistant-token-check.service` | `ops/token --check --daily`，在太平洋时间 07:30 和机器人每次启动时运行，机器人的单元会拉起它 |
 
-Miner 没有 timer：机器人自己在太平洋时间 01:00 安排它，机器人每次启动都会补上 VM 关机期间错过的日期（在 #71 上确定）。每周检查的 timer 随 #52 一起来，Miner、备份和每周检查的 healthchecks.io ping 随 #70 一起来。
+Miner 没有 timer：机器人自己在太平洋时间 01:00 安排它，机器人每次启动都会补上 VM 关机期间错过的日期（在 #71 上确定）。Miner 的 healthchecks.io 检查由机器人自己发 ping，在一次补跑让每个日期都已发出之后（#70）。备份的 ping 是一个单独的单元，所以 ping URL 还没就位，或 healthchecks.io 连不上，都不会让备份失败。每周检查的 timer 和 ping 随 #52 一起来。
 
 ## 备份
 

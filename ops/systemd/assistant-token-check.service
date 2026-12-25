@@ -1,0 +1,18 @@
+# The daily check of the tokens (#70): `ops/token --check --daily`, as root. It checks every token in place but
+# Bitwarden's two, changes none, and writes what each check found to the report the bot reads, which gives the notice
+# of a dead one. It runs each morning, from its timer, and at every start of the bot, whose unit wants it.
+# Installed by ops/install.
+[Unit]
+Description=Check the Assistant's tokens
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/assistant/lab1/ops/token --check --daily
+# 1 says a token is dead and 3 that one couldn't be checked: what the check is for, and in the report, not a failure.
+SuccessExitStatus=1 3
+# The report's folder, which the bot reads.
+StateDirectory=assistant-checks
+StateDirectoryMode=0755
+UMask=0022

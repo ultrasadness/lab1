@@ -88,6 +88,11 @@ export interface MessagePayload {
   components: Component[];
   /** Who the message may notify: nobody, unless a user's id is listed. */
   allowed_mentions: { parse: string[]; users?: string[] };
+  /**
+   * The message this one replies to, in the same channel. Discord's docs (Message Reference structure) say that with
+   * `fail_if_not_exists` false, one since deleted leaves a plain message rather than an error.
+   */
+  message_reference?: { message_id: string; fail_if_not_exists: false };
 }
 
 /** A plain text message, such as a #status line. */

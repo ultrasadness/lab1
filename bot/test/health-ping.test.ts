@@ -6,7 +6,9 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { until } from './harness/miner-day.ts';
-import { startWorld, type World } from './harness/world.ts';
+import { fixtureDay } from './harness/fake-product-hunt.ts';
+import { offDiscord } from './harness/discord-cut.ts';
+import { STATUS, startWorld, type World } from './harness/world.ts';
 
 test('the bot pings its check every 5 minutes while it is logged in to Discord', async (t) => {
   const world = await startWorld({ now: '2026-10-12T17:00:00Z' }); // 10:00 PDT
@@ -111,6 +113,26 @@ test('no ping goes out while the store can’t take a write', async (t) => {
   assert.deepEqual(world.healthchecks.pingsOf('bot'), ['2026-10-12T17:05:00.000Z', '2026-10-12T17:15:00.000Z']);
 });
 
+// Here, as this file may hold the store's write lock (scripts/bot-test-store.test.ts).
+test('a return to Discord whose login the store can’t take is saved once it can, and still gets its message', async (t) => {
+  const world = await startWorld({ now: '2026-10-12T17:00:00Z' }); // 10:00 PDT
+  t.after(() => world.stop());
+  await loggedIn(world);
+  const back = await offDiscord(world);
+  await world.stepThrough('2026-10-12T17:30:00Z', 5);
+
+  const writer = new DatabaseSync(join(world.dataDir, 'assistant.sqlite'));
+  writer.exec('BEGIN IMMEDIATE');
+  await back();
+  writer.exec('ROLLBACK');
+  writer.close();
+  assert.equal(world.logs.filter((e) => e.event === 'discord.returned').length, 0, 'the store took nothing');
+
+  await world.stepThrough('2026-10-12T17:40:00Z', 5);
+  assert.equal(world.logs.filter((e) => e.event === 'discord.returned').length, 1);
+  assert.match(world.discord.textMessages(STATUS).at(-1)!.content, /^Back on Discord at 10:30 PT, off since 10:00 PT: nothing waited on you$/);
+});
+
 /** How many times the bot has logged in to Discord's gateway, a resumed session included. */
 const logins = (world: World) => world.logs.filter((e) => e.event === 'discord.connected' || e.event === 'discord.resumed').length;
 
@@ -119,3 +141,18 @@ async function loggedIn(world: World, since = 0): Promise<void> {
   await until(() => logins(world) > since);
 }
 
+
+test('the Miner’s check is pinged once a catch-up leaves every date in its window posted, and not while one is late', async (t) => {
+  const world = await startWorld({ now: '2026-10-12T07:30:00Z' }); // 00:30 PDT
+  t.after(() => world.stop());
+  world.productHunt.addFeatured(fixtureDay('2026-10-12'), '2026-10-12T07:01:00Z');
+  world.model.onlyDossiers(['1277000']);
+
+  await world.advanceTo('2026-10-12T08:00:00Z');
+  await world.assistant.whenIdle();
+  assert.deepEqual(world.healthchecks.pingsOf('miner'), ['2026-10-12T08:00:00.000Z']);
+
+  // Oct 13 never shows Featured Launches: its passes leave it late, and the check hears nothing more, so it emails.
+  await world.advanceTo('2026-10-13T10:00:00Z');
+  assert.deepEqual(world.healthchecks.pingsOf('miner'), ['2026-10-12T08:00:00.000Z']);
+});

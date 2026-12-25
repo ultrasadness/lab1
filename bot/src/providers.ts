@@ -11,9 +11,10 @@ import { text } from './discord/components.ts';
 import { refused } from './discord/rest.ts';
 import type { Clock } from './clock.ts';
 import type { Config, Role } from './config.ts';
+import { providerKey, type TokenWatch } from './dead-tokens.ts';
 import { errorText, type Log } from './log.ts';
 import type { NeedsYou } from './needs-you.ts';
-import { pacificDate, pacificTime, shortTime } from './pacific.ts';
+import { timeFrom } from './pacific.ts';
 import type { Status } from './status.ts';
 import type { ProviderDropout, Store } from './store.ts';
 
@@ -32,7 +33,8 @@ export type Fault =
 export type DropOut =
   | { kind: 'limit'; resetsAt: Date | null }
   | { kind: 'balance' }
-  | { kind: 'failing'; detail: string }
+  /** With `ownKey`, a 401 while the role's key has quota left: the provider refused its own key, which new-api holds (#70). */
+  | { kind: 'failing'; detail: string; ownKey?: boolean }
   /** A spent gateway quota: the role's key's, or with `everyRole`, that of the new-api user holding every key (settled on #46). */
   | { kind: 'quota'; everyRole: boolean }
   /** new-api doesn't know the role's key (settled on #46). */
@@ -95,6 +97,7 @@ export class Providers {
   #clock: Clock;
   #log: Log;
   #plainWork: (work: Promise<void>) => void;
+  #tokens: Pick<TokenWatch, 'dead' | 'works'>;
   /** The telling under way: one at a time, so its lines keep their order. */
   #telling: Promise<void> = Promise.resolve();
 
@@ -107,7 +110,10 @@ export class Providers {
     log: Log;
     /** Runs work outside the request that started it, so Discord never holds up a model request. */
     plainWork(work: Promise<void>): void;
+    /** What each refusal or good answer says of a role's key and a provider's own (#70). */
+    tokens: Pick<TokenWatch, 'dead' | 'works'>;
   }) {
+    this.#tokens = options.tokens;
     this.#config = options.config;
     this.#store = options.store;
     this.#status = options.status;
@@ -159,10 +165,15 @@ export class Providers {
     });
     this.#log('provider.dropped-out', { ...scope, kind: what.kind, ...(what.kind === 'failing' ? { detail: what.detail } : {}), until: until.toISOString() });
     this.#tell();
+    // Each is a dead token too, with a notice of its own (#70); the lines above stay as they are.
+    if (what.kind === 'key') this.#tokens.dead(`newapi-key-${role}`, 'Refused by new-api (401)');
+    if (what.kind === 'failing' && what.ownKey) this.#tokens.dead(providerKey(provider), `it answered 401 while ${roleName(role)}'s key had quota left`);
   }
 
   /** The provider served a request for this role, so whatever had it out is over. */
   served(role: Role, provider: string): void {
+    this.#tokens.works(`newapi-key-${role}`);
+    this.#tokens.works(providerKey(provider));
     const at = this.#clock.now().toISOString();
     const back = this.#store.openProviderDropouts().filter((d) => covers(d, role, provider));
     for (const d of back) {
@@ -299,7 +310,7 @@ export class Providers {
 
   /** `14:05 PT` today, or `14:05 PT Thu Oct 15` on another day. */
   #timeText(at: Date): string {
-    return pacificDate(at) === pacificDate(this.#clock.now()) ? `${pacificTime(at)} PT` : shortTime(at);
+    return timeFrom(this.#clock.now(), at);
   }
 
   #namesOf(role: Role): string[] {

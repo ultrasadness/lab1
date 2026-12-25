@@ -6,12 +6,26 @@
 // the one it replaces (ADR 0014). A fill reads the password back, and holds it at the last door from that moment.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomInt } from 'node:crypto';
+import type { TokenWatch } from './dead-tokens.ts';
 import { errorText, type Log } from './log.ts';
 import { kill } from './process-group.ts';
 import type { SecretGuard } from './secret-guard.ts';
 
 /** Bitwarden can't do what was asked now: `bw` failed, took too long or isn't there, or the account isn't as it should be. */
 export class PasswordVaultUnavailable extends Error {}
+
+/** The tokens `bw` logs in and unlocks with, by their names in the credentials folder (#70). */
+const API_KEY = 'bitwarden-api-key';
+const MASTER_PASSWORD = 'bitwarden-master-password';
+
+/**
+ * What `bw` says when Bitwarden refuses each token, as it was seen: a wrong API key's line on 2026-11-03 (#54), and a
+ * wrong master password's from the CLI's source (`fake-bw.ts` says which). Bitwarden out of reach says something else.
+ */
+const REFUSALS: [token: string, said: string][] = [
+  [API_KEY, 'client_id or client_secret is incorrect'],
+  [MASTER_PASSWORD, 'Invalid master password'],
+];
 
 /** What a vault item says, as it is found again: what the person sees in Bitwarden, without the password. */
 export interface VaultLogin {
@@ -98,6 +112,7 @@ export class PasswordVault {
   #log: Log;
   /** The session key of the last unlock. Forgotten whenever `bw` fails, so the next try unlocks again. */
   #session: string | undefined;
+  #tokens: TokenWatch;
   /** `bw` keeps its state in one data folder, so its commands run one at a time. Each is bounded, so this queue is too. */
   #turn: Promise<unknown> = Promise.resolve();
   #running: ChildProcess | undefined;
@@ -114,8 +129,11 @@ export class PasswordVault {
     masterPassword: string;
     /** Holds each password and session key from the moment the bot has one. */
     secrets: SecretGuard;
+    /** Whether a token of its is dead, and what each use of one found (#70). */
+    tokens: TokenWatch;
     log: Log;
   }) {
+    this.#tokens = options.tokens;
     this.#command = options.command;
     this.#timeoutMs = options.timeoutSeconds * 1000;
     this.#dataDir = options.dataDir;
@@ -219,23 +237,42 @@ export class PasswordVault {
     return turn;
   }
 
-  /** The session key in memory, or a new one: logging in first if `bw`'s data folder holds no login. */
+  /**
+   * The session key in memory, or a new one: logging in first if `bw`'s data folder holds no login. A token Bitwarden
+   * refused is not offered again until it works, as after `ops/token` replaced it (#70).
+   */
   async #unlock(): Promise<string> {
     if (this.#session) return this.#session;
     const status = this.#json(await this.#bw(['status']), 'status') as { status?: unknown } | null;
     if (status?.status === 'unauthenticated') {
       if (!this.#apiKey) throw new PasswordVaultUnavailable('the bitwarden-api-key token holds no client_id and client_secret');
-      await this.#bw(['login', '--apikey', '--nointeraction'], { env: { BW_CLIENTID: this.#apiKey.clientId, BW_CLIENTSECRET: this.#apiKey.clientSecret } });
+      if (this.#tokens.isDead(API_KEY)) throw new PasswordVaultUnavailable('Bitwarden refused bitwarden-api-key, which waits for ops/token');
+      await this.#refusing(API_KEY, () => this.#bw(['login', '--apikey', '--nointeraction'], { env: { BW_CLIENTID: this.#apiKey!.clientId, BW_CLIENTSECRET: this.#apiKey!.clientSecret } }));
       this.#log('password-vault.logged-in');
+      this.#tokens.works(API_KEY);
     }
-    const session = (await this.#bw(['unlock', '--passwordenv', 'BW_PASSWORD', '--raw', '--nointeraction'], { env: { BW_PASSWORD: this.#masterPassword } })).trim();
+    if (this.#tokens.isDead(MASTER_PASSWORD)) throw new PasswordVaultUnavailable('Bitwarden refused bitwarden-master-password, which waits for ops/token');
+    const unlocked = await this.#refusing(MASTER_PASSWORD, () => this.#bw(['unlock', '--passwordenv', 'BW_PASSWORD', '--raw', '--nointeraction'], { env: { BW_PASSWORD: this.#masterPassword } }));
+    const session = unlocked.trim();
     if (!session) throw new PasswordVaultUnavailable('bw unlock answered with no session key');
+    this.#tokens.works(MASTER_PASSWORD);
     this.#secrets.hold(session, {
       name: 'the Bitwarden session key',
       replace: 'Restart the bot, whose next unlock makes a new one: `sudo systemctl restart assistant.service`.',
     });
     this.#session = session;
     return session;
+  }
+
+  /** Runs a `bw` command that offers the token, which is dead if Bitwarden refuses it. */
+  async #refusing(token: string, command: () => Promise<string>): Promise<string> {
+    try {
+      return await command();
+    } catch (error) {
+      const said = REFUSALS.find(([name, line]) => name === token && errorText(error).includes(line))?.[1];
+      if (said) this.#tokens.dead(token, `Bitwarden refused it (${said})`);
+      throw error;
+    }
   }
 
   /** The *Registrations* collection. Any other answer stops the item from going anywhere else. */

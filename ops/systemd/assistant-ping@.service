@@ -1,0 +1,14 @@
+# The ping when a unit's run ends well (#70): it tells that unit's healthchecks.io check, so a run that never comes,
+# or never ends well, reaches the person as that check's email. The instance names the check: `backup`, read from
+# healthchecks-ping-<instance>. A unit of its own, so a ping URL not yet in place stops only this. A ping that fails
+# starts the token check, whose report gives the bot a ping URL healthchecks.io answers 404 as a dead token within 5
+# minutes, rather than after the next morning's check. Installed by ops/install.
+[Unit]
+Description=Tell healthchecks.io the Assistant's %i ran
+OnFailure=assistant-token-check.service
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=ping:/etc/assistant/credentials/healthchecks-ping-%i
+ExecStart=/opt/assistant/node/bin/node /opt/assistant/lab1/ops/alert.ts %i --success

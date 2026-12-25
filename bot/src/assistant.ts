@@ -11,7 +11,9 @@ import { DiscordRest } from './discord/rest.ts';
 import { DossierCorrections, type Answered } from './dossier/dossier-corrections.ts';
 import { Dossiers } from './dossier/dossiers.ts';
 import { startForwarder } from './forwarder.ts';
-import { HealthPing, PING_MINUTES } from './health-ping.ts';
+import { HealthPing, PING_MINUTES, pingCheck } from './health-ping.ts';
+import { DeadTokens } from './dead-tokens.ts';
+import { DiscordReturns } from './discord-returns.ts';
 import { createLog, errorText, stdoutSink, type Log, type LogEntry, type LogSink } from './log.ts';
 import { CORRECTION_FIELD, Corrections } from './miner/corrections.ts';
 import { Miner } from './miner/miner.ts';
@@ -30,6 +32,9 @@ import { loadRules } from './rules/rules.ts';
 import { correctionOf } from './rules/sorting.ts';
 import { SecretGuard, secretNotice } from './secret-guard.ts';
 import { Store, type Migration } from './store.ts';
+import { readTokenReport } from './token-report.ts';
+import { Parts } from './parts.ts';
+import { TailscaleKeys } from './tailscale.ts';
 import { apiKeyOf, PasswordVault } from './password-vault.ts';
 import { Walkthroughs } from './walkthrough/walkthroughs.ts';
 import { Gmail } from './mail/gmail.ts';
@@ -51,6 +56,7 @@ const tokenFile = {
   roleKey: (role: Role) => `newapi-key-${role}`,
   deployKey: 'personal-database-deploy-key',
   healthPing: 'healthchecks-ping-bot',
+  minerPing: 'healthchecks-ping-miner',
   bitwardenApiKey: 'bitwarden-api-key',
   bitwardenMasterPassword: 'bitwarden-master-password',
   gmailClient: 'gmail-client-secret',
@@ -97,6 +103,7 @@ export async function startAssistant(options: {
   token(tokenFile.deployKey);
   const deployKey = tokenPath(tokenFile.deployKey);
   const healthPingUrl = token(tokenFile.healthPing);
+  const minerPingUrl = token(tokenFile.minerPing);
   const bitwardenApiKey = apiKeyOf(token(tokenFile.bitwardenApiKey));
   if (bitwardenApiKey) secrets.hold(bitwardenApiKey.clientSecret, replaceToken(tokenFile.bitwardenApiKey));
   const bitwardenMasterPassword = token(tokenFile.bitwardenMasterPassword);
@@ -118,6 +125,7 @@ export async function startAssistant(options: {
         answer(interaction, { personUserId: config.discord.personUserId, discord, log, retry, corrections, correct, dossierCorrections, proposals, walkthroughs, registrations, mailReader, verifications, mailRuns }),
       );
     },
+    onLogin: () => discordReturns.loggedIn(),
   });
   // Plain-code work under way, which never queues in the lane: taps and pop-ups being answered, which may queue work or
   // do it, such as a Keep, and the late line's checks.
@@ -135,7 +143,29 @@ export async function startAssistant(options: {
   });
   const status = new Status({ discord, channelId: config.discord.statusChannelId, log });
   const needsYou = new NeedsYou({ discord, channelId: config.discord.needsYouChannelId, personUserId: config.discord.personUserId, log });
-  const providers = new Providers({ config, store, status, needsYou, clock, log, plainWork });
+  // The bot's time on Discord: the closes that end a wait on the person hold while it is off, and a return says what waits (#70).
+  const discordReturns = new DiscordReturns({
+    store,
+    needsYou,
+    status,
+    loggedIn: () => gateway.loggedIn,
+    waiting: () => [...walkthroughs.waiting(), ...registrations.waiting(), ...verifications.waiting()],
+    clock,
+    log,
+    plainWork,
+  });
+  // A dead token's notice, and what goes on once it works again (#70).
+  const deadTokens = new DeadTokens({ store, needsYou, label: (provider) => providers.label(provider), onBack: (name) => tokenBack(name), clock, log, plainWork });
+  /** When a close that waits on the Gmail tokens, as on Discord, may happen (#70). */
+  const gmailCloseTime = (due: Date) => deadTokens.closeTime(GMAIL_TOKENS, discordReturns.closeTime(due));
+  const providers = new Providers({ config, store, status, needsYou, clock, log, plainWork, tokens: deadTokens });
+  const tokenBack = (name: string) => {
+    if (GMAIL_TOKENS.includes(name) || name.startsWith('bitwarden-')) fill();
+    // The dates the Miner skipped are judged now, those still in its window.
+    if (name === 'producthunt-token') catchUp();
+    // The commits that waited in the checkout go to GitHub now.
+    if (name === 'personal-database-deploy-key') void personalDatabase.sync();
+  };
   const forwarder = await startForwarder({
     host: config.forwarder.host,
     port: config.forwarder.port,
@@ -156,6 +186,7 @@ export async function startAssistant(options: {
     store,
     needsYou,
     secrets,
+    tokens: deadTokens,
     clock,
     log,
   });
@@ -175,7 +206,7 @@ export async function startAssistant(options: {
   const browser = new BrowserService({ socketPath: config.browser.socketPath });
   const bitwardenDir = join(config.dataDir, 'bitwarden');
   mkdirSync(bitwardenDir, { recursive: true, mode: 0o700 });
-  const passwordVault = new PasswordVault({ command: config.bitwarden.command, timeoutSeconds: config.bitwarden.timeoutSeconds, dataDir: bitwardenDir, apiKey: bitwardenApiKey, masterPassword: bitwardenMasterPassword, secrets, log });
+  const passwordVault = new PasswordVault({ command: config.bitwarden.command, timeoutSeconds: config.bitwarden.timeoutSeconds, dataDir: bitwardenDir, apiKey: bitwardenApiKey, masterPassword: bitwardenMasterPassword, secrets, tokens: deadTokens, log });
   // The background lane runs one job at a time (#11): fill runs, then Corrections, then mail runs, then Walkthrough
   // preparation, then the Miner (#40 §8).
   const lane = new Lane(log);
@@ -194,7 +225,7 @@ export async function startAssistant(options: {
     log,
   });
   const providerLabel = (provider: string) => providers.label(provider);
-  const miner = new Miner({ config, store, productHunt, pi, discord, status, personalDatabase, dossiers, providerLabel, clock, log });
+  const miner = new Miner({ config, store, productHunt, pi, discord, status, personalDatabase, dossiers, providerLabel, tokens: deadTokens, clock, log });
   const proposals = new Proposals({
     store,
     personalDatabase,
@@ -274,6 +305,11 @@ export async function startAssistant(options: {
     plainWork: (work) => plainWork(work().catch((error: unknown) => log('registration.work-failed', { error: errorText(error) }))),
     finalPressed: (productId) => verifications.pressed(productId),
     takeoverSubmitted: () => verifications.read(),
+    // Every submit waits while a Gmail token is dead, since its verification mail couldn't be read (#25), and so does
+    // the 24-hour close of one it held (settled on #70).
+    closeTime: (due) => gmailCloseTime(due),
+    takeoverCloseTime: (due) => discordReturns.closeTime(due),
+    submitsHeld: () => (GMAIL_TOKENS.some((name) => deadTokens.isDead(name)) ? 'the Gmail token is dead, so no form is submitted until it works' : undefined),
     clock,
     log,
   });
@@ -289,6 +325,8 @@ export async function startAssistant(options: {
     lookBackFrom: () => verifications.lookBackFrom(),
     onRead: () => verifications.read(),
     onQueued: () => sortMail(),
+    tokenDead: (name, why) => deadTokens.dead(name, why),
+    tokensWork: (provenAt) => GMAIL_TOKENS.forEach((name) => deadTokens.works(name, provenAt)),
     clock,
     log,
   });
@@ -301,6 +339,8 @@ export async function startAssistant(options: {
     registrations,
     plainWork: (work) => plainWork(work().catch((error: unknown) => log('registration.verify-failed', { error: errorText(error) }))),
     taken: () => sortMail(),
+    // No verification mail is read while a Gmail token is dead, so no hand-off says there was none (settled on #70).
+    closeTime: (due) => gmailCloseTime(due),
     clock,
     log,
   });
@@ -437,6 +477,8 @@ export async function startAssistant(options: {
       let unfinished = true;
       try {
         unfinished = await miner.catchUp();
+        // The Miner's check hears of each catch-up that leaves every date posted, so a day with none emails the person.
+        if (miner.windowPosted()) plainWork(pingCheck({ url: minerPingUrl, token: tokenFile.minerPing, tokens: deadTokens, log }).then(() => {}));
       } finally {
         if (unfinished && !stopped) passIn30Minutes();
       }
@@ -458,7 +500,7 @@ export async function startAssistant(options: {
     plainWork(miner.noteLate().catch((error: unknown) => log('miner.late-check-failed', { error: errorText(error) })));
   });
   // The healthchecks.io ping, every 5 minutes while the bot is logged in to Discord and its store takes a write.
-  const healthPing = new HealthPing({ url: healthPingUrl, loggedIn: () => gateway.loggedIn, store, clock, log });
+  const healthPing = new HealthPing({ url: healthPingUrl, loggedIn: () => gateway.loggedIn, store, tokens: deadTokens, clock, log });
   let cancelPing = () => {};
   const armPing = () => {
     cancelPing = inMinutes(clock, PING_MINUTES, () => {
@@ -467,6 +509,49 @@ export async function startAssistant(options: {
     });
   };
   armPing();
+  // Each morning: the reminder of each dead token, and the tailnet's key expiries (#70).
+  const tailscale = new TailscaleKeys({ command: config.health.tailscale, store, needsYou, clock, log });
+  const cancelMorning = everyPacificDay(clock, config.health.morningAt, () => {
+    plainWork(deadTokens.remind());
+    plainWork(tailscale.check());
+  });
+  // The parts the bot depends on, each with what waits while it is down (#70).
+  const parts = new Parts({
+    parts: [
+      { name: 'browser', label: 'browser service', paused: 'Dossiers, Walkthroughs and Registrations', check: () => browser.health().then(() => undefined) },
+      { name: 'gateway', label: 'new-api', paused: 'Every run', check: () => gatewayAnswers(config.gateway.baseUrl) },
+      { name: 'personal-database', label: 'GitHub', paused: "The Personal database's pushes, its commits kept in the checkout,", check: async () => personalDatabase.failing() },
+      { name: 'signup-mailbox', label: 'Gmail', paused: 'Reading the Signup mailbox, and with it verifications,', check: async () => mailReader.failing() },
+      // Its pings missed, healthchecks.io may email the person that the Assistant can't reach them.
+      { name: 'healthchecks', label: 'healthchecks.io', paused: "The bot's pings", check: async () => healthPing.failing() },
+    ],
+    store,
+    status,
+    clock,
+    log,
+    plainWork,
+  });
+  // At start and every 5 minutes (#70): what ops/token's last checks found, and each part; and a dead token's notice
+  // or a return's message that a stop, or a Discord that refused, left unsaid.
+  const checkHealth = () => {
+    discordReturns.stillOn();
+    deadTokens.resume();
+    discordReturns.resume();
+    try {
+      deadTokens.checked(readTokenReport(config.health.tokenReport));
+    } catch (error) {
+      log('token.report-unread', { error: errorText(error) });
+    }
+    plainWork(parts.check());
+  };
+  let cancelHealth = () => {};
+  const armHealth = () => {
+    cancelHealth = inMinutes(clock, HEALTH_MINUTES, () => {
+      checkHealth();
+      armHealth();
+    });
+  };
+  armHealth();
   const whenIdle = async () => {
     for (;;) {
       await lane.whenIdle();
@@ -484,8 +569,12 @@ export async function startAssistant(options: {
   correctMail();
   sortMail();
   prepareWalkthroughs();
-  // A line about a provider a stop left unsaid is said now.
+  // A line about a provider a stop left unsaid is said now, and so is a dead token's notice.
   providers.resume();
+  checkHealth();
+  plainWork(tailscale.check());
+  // A start after the morning's time still sends that morning's reminders, which a morning sends once.
+  if (pacificInstant(pacificDate(clock.now()), config.health.morningAt) <= clock.now()) plainWork(deadTokens.remind());
   // A Keep tapped before a stop, or a decision not yet shown, is done now; so is an Approval, Edit, dismissal or lapse.
   plainWork(proposals.resume());
   plainWork(walkthroughs.resume());
@@ -508,9 +597,13 @@ export async function startAssistant(options: {
       // A second stop, such as a second signal, waits for the first.
       stopping ??= (async () => {
         stopped = true;
+        // The time it leaves Discord, so a restart soon after is no return.
+        discordReturns.stillOn();
         cancelDaily();
         cancelLate();
         cancelPing();
+        cancelMorning();
+        cancelHealth();
         cancelRetry();
         cancelCorrectionsRetry();
         cancelWalkthroughsRetry();
@@ -538,6 +631,25 @@ export async function startAssistant(options: {
     },
   };
 }
+
+/** Whether new-api answers at all: any answer to `GET /models`, a refusal of no key included, shows it is up (#70). */
+async function gatewayAnswers(baseUrl: string): Promise<{ why: string } | undefined> {
+  try {
+    // Any answer is new-api up, as settled on #70: what it answers a request is the providers' to say.
+    const response = await fetch(`${baseUrl}/models`, { signal: AbortSignal.timeout(10_000) });
+    await response.body?.cancel();
+    return undefined;
+  } catch (error) {
+    const e = error as Error & { cause?: { code?: unknown } };
+    return { why: `no answer: ${typeof e.cause?.code === 'string' ? e.cause.code : e.name}` };
+  }
+}
+
+/** The Gmail tokens: while either is dead, no mail is read and no form is submitted (#25). */
+const GMAIL_TOKENS = ['gmail-refresh-token', 'gmail-client-secret'];
+
+/** How often the bot checks its parts and reads ops/token's report (#26). */
+const HEALTH_MINUTES = 5;
 
 /** How long a Registration that can't go on for now waits before the lane tries it again. */
 const FILL_RETRY_MINUTES = 5;

@@ -95,5 +95,10 @@
   },
   "rawInputs": {
     "keepDays": 90
+  },
+  "health": {
+    "morningAt": "08:00",
+    "tokenReport": "/var/lib/assistant-checks/tokens.json",
+    "tailscale": ["tailscale", "status", "--json"]
   }
 }

@@ -7,8 +7,14 @@
 //
 //   ops/token <name>              obtain or replace one token
 //   ops/token --check [<name>…]   check the tokens in place, every one when none is named, changing nothing
+//   ops/token --check --daily     the daily check (#70): every token in place but Bitwarden's two
 //   ops/token --dry-run <name>    read and check a value, and say what would be written and restarted
 //   ops/token --list              every token's name and what it is for
+//
+// Each check, and each token placed, goes in the report the bot reads (bot/src/token-report.ts): a token a check finds
+// dead gets the bot's notice, and one placed works again at once. A check either finds the token works, finds the
+// service refused it (DEAD), or couldn't ask (COULDN'T CHECK), as when the service gave a 5xx or no answer; exit codes
+// 0, 1 for any dead, and 3 for only couldn't-check.
 //
 // With OPS_ROOT set (the tests), every fixed path is taken under it, systemctl and the rest come from PATH, and
 // OPS_ENDPOINTS may name other addresses for Google.
@@ -19,6 +25,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { loadConfig, type Config } from '../bot/src/config.ts';
+import { writeTokenReport, type TokenCheck } from '../bot/src/token-report.ts';
 import { GMAIL_SCOPES } from '../bot/src/mail/gmail.ts';
 import { onlyCollection } from '../bot/src/password-vault.ts';
 import { kill } from '../bot/src/process-group.ts';
@@ -50,7 +57,16 @@ const ENDPOINTS = {
 /** Where Google sends Safari after the consent. Nothing listens there, so Safari shows its address and an error. */
 const GMAIL_REDIRECT = 'http://127.0.0.1:8765';
 
-type Checked = { ok: true; note: string } | { ok: false; why: string };
+/** A check's answer. A failure with `unknown` says nothing of the token: the check couldn't ask. */
+type Checked = { ok: true; note: string } | { ok: false; why: string; unknown?: true };
+
+/**
+ * The tokens the daily check leaves out: each check logs `bw` in from a new data folder, which Bitwarden counts as a
+ * new device and emails the account about. Their first failed use, or `ops/token --check` by hand, finds them dead.
+ */
+const DAILY_SKIPPED = ['bitwarden-api-key', 'bitwarden-master-password'];
+/** The exit code of a check that found nothing dead, but couldn't check a token. */
+const COULD_NOT_CHECK = 3;
 
 interface Token {
   name: string;
@@ -98,7 +114,7 @@ const TOKENS: Token[] = [
       });
       if (!response.ok) return refusedBy('Product Hunt', response);
       const body = (await response.json()) as { errors?: { message: string }[] };
-      if (body.errors?.length) return { ok: false, why: `Product Hunt refused the query: ${body.errors.map((e) => e.message).join('; ')}` };
+      if (body.errors?.length) return { ok: false, unknown: true, why: `Product Hunt refused the query: ${body.errors.map((e) => e.message).join('; ')}` };
       return { ok: true, note: 'Product Hunt answered a query for one Launch' };
     },
   },
@@ -191,7 +207,7 @@ const TOKENS: Token[] = [
     check: async (value) => {
       const key = clientPair(value);
       if (!key) return { ok: false, why: 'the file holds no client_id and client_secret' };
-      return loggedInBw(key, async () => ({ ok: true, note: 'bw logs in with it' }));
+      return loggedInBw(key, { keyChecked: true }, async () => ({ ok: true, note: 'bw logs in with it' }));
     },
   },
   {
@@ -200,16 +216,21 @@ const TOKENS: Token[] = [
     unit: BOT_UNIT,
     check: async (value, context) => {
       const key = clientPair(context.inPlace('bitwarden-api-key') ?? '');
-      if (!key) return { ok: false, why: 'bitwarden-api-key is not in place: run ops/token bitwarden-api-key first' };
+      // Without a key bw logs in with, the password can't be tried: that says nothing of it.
+      if (!key) return { ok: false, unknown: true, why: 'bitwarden-api-key is not in place: run ops/token bitwarden-api-key first' };
       // What the bot will ask: unlock with the password, sync, and read the one collection its account may see (ADR 0004).
-      return loggedInBw(key, async (env) => {
+      return loggedInBw(key, { keyChecked: false }, async (env) => {
         const unlock = await run(BW, ['unlock', '--passwordenv', 'BW_PASSWORD', '--raw', '--nointeraction'], { ...env, BW_PASSWORD: value });
-        if (!unlock.ok) return { ok: false, why: 'bw refuses this master password' };
+        if (!unlock.ok) {
+          return /Invalid master password/.test(unlock.stderr)
+            ? { ok: false, why: 'bw refuses this master password' }
+            : { ok: false, unknown: true, why: `bw can't unlock: ${bwReason(unlock.stderr)}` };
+        }
         const session = { ...env, BW_SESSION: unlock.stdout.trim() };
         const sync = await run(BW, ['sync', '--nointeraction'], session);
-        if (!sync.ok) return { ok: false, why: `bw can't sync: ${bwReason(sync.stderr)}` };
+        if (!sync.ok) return { ok: false, unknown: true, why: `bw can't sync: ${bwReason(sync.stderr)}` };
         const listed = await run(BW, ['list', 'collections', '--nointeraction'], session);
-        if (!listed.ok) return { ok: false, why: `bw can't list the account's collections: ${bwReason(listed.stderr)}` };
+        if (!listed.ok) return { ok: false, unknown: true, why: `bw can't list the account's collections: ${bwReason(listed.stderr)}` };
         return registrationsOnly(listed.stdout);
       });
     },
@@ -272,15 +293,21 @@ function bwReason(stderr: string): string {
 /**
  * Logs bw in with the API key in a throwaway data folder, as the bot logs in, asks `then` what it needs of the account,
  * and logs out. sudo's PATH doesn't name our Node, which bw starts through env. Each Secret reaches only the command
- * that needs it.
+ * that needs it. A login that fails says nothing of a token checked after it, the master password, so only the key's
+ * own check (`keyChecked`) finds the key dead.
  */
-async function loggedInBw(key: { client_id: string; client_secret: string }, then: (env: NodeJS.ProcessEnv) => Promise<Checked>): Promise<Checked> {
-  if (!existsSync(BW)) return { ok: false, why: "bw isn't installed on the VM, so this token can't be checked: run ops/install" };
+async function loggedInBw(
+  key: { client_id: string; client_secret: string },
+  { keyChecked }: { keyChecked: boolean },
+  then: (env: NodeJS.ProcessEnv) => Promise<Checked>,
+): Promise<Checked> {
+  if (!existsSync(BW)) return { ok: false, unknown: true, why: "bw isn't installed on the VM, so this token can't be checked: run ops/install" };
   const data = secretDir();
   try {
     const env = { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ''}`, BITWARDENCLI_APPDATA_DIR: data };
     const login = await run(BW, ['login', '--apikey', '--nointeraction'], { ...env, BW_CLIENTID: key.client_id, BW_CLIENTSECRET: key.client_secret });
-    if (!login.ok) return { ok: false, why: `bw can't log in with the API key: ${bwReason(login.stderr)}` };
+    // Only Bitwarden's refusal of the key says it is dead: one that can't be reached says nothing of it.
+    if (!login.ok) return { ok: false, why: `bw can't log in with the API key: ${bwReason(login.stderr)}`, ...(keyChecked && refusedKey(login.stderr) ? {} : { unknown: true as const }) };
     try {
       return await then(env);
     } finally {
@@ -290,6 +317,9 @@ async function loggedInBw(key: { client_id: string; client_secret: string }, the
     forget(data);
   }
 }
+
+/** Whether bw said Bitwarden refused the API key, as it said of a wrong one on 2026-11-03 (#54). */
+const refusedKey = (stderr: string) => /client_id or client_secret is incorrect/.test(stderr);
 
 /** Whether `bw list collections` answered with the *Registrations* collection alone, which is what the bot asks. */
 function registrationsOnly(listed: string): Checked {
@@ -410,7 +440,7 @@ async function makeDeployKey(input: Input, context: Context): Promise<string | {
  */
 async function checkDeployKey(config: Config, key: string): Promise<Checked> {
   const missing = checkoutMissing(config);
-  if (missing) return { ok: false, why: missing };
+  if (missing) return { ok: false, unknown: true, why: missing };
   const ssh = [
     ...config.personalDatabase.ssh,
     ...['-i', key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', `UserKnownHostsFile=${KNOWN_HOSTS}`, '-o', 'StrictHostKeyChecking=yes'],
@@ -418,10 +448,14 @@ async function checkDeployKey(config: Config, key: string): Promise<Checked> {
     ...['-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=2'],
   ];
   const listed = await git(config, ['ls-remote', 'origin', 'main'], { GIT_SSH_COMMAND: ssh.map((part) => `'${part.replaceAll("'", `'\\''`)}'`).join(' ') });
-  if (!listed.ok) return { ok: false, why: `GitHub refused the key: ${listed.stderr.trim().split('\n')[0] ?? ''}` };
+  if (!listed.ok) {
+    // GitHub refuses a key it doesn't know as ssh says here; anything else, such as no answer, says nothing of the key.
+    const said = listed.stderr.trim().split('\n')[0] ?? '';
+    return /Permission denied \(publickey\)/.test(listed.stderr) ? { ok: false, why: `GitHub refused the key: ${said}` } : { ok: false, unknown: true, why: `GitHub couldn't be asked: ${said}` };
+  }
   const main = listed.stdout.match(/^([0-9a-f]{40})\trefs\/heads\/main$/m)?.[1];
   const origin = sshTarget((await git(config, ['remote', 'get-url', 'origin'])).stdout.trim());
-  if (!origin) return { ok: false, why: "the checkout's origin is not an ssh URL such as git@github.com:<owner>/<repo>.git" };
+  if (!origin) return { ok: false, unknown: true, why: "the checkout's origin is not an ssh URL such as git@github.com:<owner>/<repo>.git" };
   const pushed = await run(ssh[0]!, [...ssh.slice(1), ...origin.port, origin.host, `git-receive-pack '${origin.path}'`], process.env, {
     // The refs end with a flush-pkt.
     after: /0000$/,
@@ -479,10 +513,12 @@ async function reasonIn(response: Response): Promise<string> {
   return reason.length > REASON_MAX ? `${reason.slice(0, REASON_MAX)}…` : reason;
 }
 
+/** A service's answer that wasn't a pass. A 5xx or a rate limit says nothing of the token, so the check couldn't ask. */
 async function refusedBy(who: string, response: Response): Promise<Checked> {
   const dead = response.status === 401 || response.status === 403;
   const reason = await reasonIn(response);
-  return { ok: false, why: `${who} ${dead ? 'refused it' : 'answered'} with ${response.status}${reason ? `: ${reason}` : ''}` };
+  const why = `${who} ${dead ? 'refused it' : 'answered'} with ${response.status}${reason ? `: ${reason}` : ''}`;
+  return response.status >= 500 || response.status === 429 ? { ok: false, unknown: true, why } : { ok: false, why };
 }
 
 /** What a check that threw met: the error's kind, never its message, which can quote what it was handed, as spawn's does. */
@@ -493,8 +529,9 @@ function kindOf(e: unknown): string {
 
 /** A token's check, whose answer the person may paste anywhere, so it never holds the value it was given. */
 async function checkOf(token: Token, value: string, context: Context): Promise<Checked> {
-  const checked = await token.check(value, context).catch((e: unknown): Checked => ({ ok: false, why: `the check failed: ${kindOf(e)}` }));
-  return checked.ok || !value ? checked : { ok: false, why: checked.why.replaceAll(value, '<the value>') };
+  // A check that threw, as on a timeout or no network, couldn't ask.
+  const checked = await token.check(value, context).catch((e: unknown): Checked => ({ ok: false, unknown: true, why: `the check failed: ${kindOf(e)}` }));
+  return checked.ok || !value ? checked : { ...checked, why: checked.why.replaceAll(value, '<the value>') };
 }
 
 /**
@@ -669,8 +706,11 @@ async function main(args: string[]): Promise<number> {
     return 1;
   }
   if (args[0] === '--check') {
-    const names = args.slice(1).length > 0 ? args.slice(1) : TOKENS.map((token) => token.name).filter((name) => inPlace(name) !== undefined);
-    let dead = 0;
+    const daily = args[1] === '--daily' && args.length === 2;
+    const inPlaceNames = TOKENS.map((token) => token.name).filter((name) => inPlace(name) !== undefined);
+    const names = daily ? inPlaceNames.filter((name) => !DAILY_SKIPPED.includes(name)) : args.slice(1).length > 0 ? args.slice(1) : inPlaceNames;
+    let [dead, couldNot] = [0, 0];
+    const report: TokenCheck[] = [];
     for (const name of names) {
       const token = named(name);
       const value = inPlace(name);
@@ -681,17 +721,22 @@ async function main(args: string[]): Promise<number> {
         continue;
       }
       const checked = await checkOf(token, value, context);
-      say(checked.ok ? `${name}: works (${checked.note})` : `${name}: DEAD (${checked.why}); replace it with ops/token ${name}`);
-      if (!checked.ok) dead++;
+      if (checked.ok) say(`${name}: works (${checked.note})`);
+      else if (checked.unknown) say(`${name}: COULDN'T CHECK (${checked.why})`);
+      else say(`${name}: DEAD (${checked.why}); replace it with ops/token ${name}`);
+      if (!checked.ok && checked.unknown) couldNot++;
+      else if (!checked.ok) dead++;
+      report.push(reportOf(name, checked));
     }
-    return dead > 0 ? 1 : 0;
+    writeReport(config, report);
+    return dead > 0 ? 1 : couldNot > 0 ? COULD_NOT_CHECK : 0;
   }
 
   const dryRun = args[0] === '--dry-run';
   const name = dryRun ? args[1] : args[0];
   const token = name ? named(name) : undefined;
   if (!name || args.length !== (dryRun ? 2 : 1)) {
-    say('Usage: ops/token <name> | --check [<name>…] | --dry-run <name> | --list');
+    say('Usage: ops/token <name> | --check [<name>…] | --check --daily | --dry-run <name> | --list');
     return 2;
   }
   if (!token) return unknown(name);
@@ -720,9 +765,22 @@ async function main(args: string[]): Promise<number> {
   else {
     place(name, obtained);
     say(`Wrote ${join(CREDENTIALS, name)}.`);
+    // In the report before the restart, so the bot that starts takes it as working (#70).
+    writeReport(config, [reportOf(name, checked)]);
   }
   await restart(token, config, dryRun);
   return process.exitCode === 1 ? 1 : 0;
+}
+
+/** A check as the report holds it, with no value of the token: `checkOf` has taken any out. */
+function reportOf(name: string, checked: Checked): TokenCheck {
+  const state = checked.ok ? 'works' : checked.unknown ? 'unknown' : 'dead';
+  return { name, state, why: checked.ok ? checked.note : checked.why, checkedAt: new Date().toISOString() };
+}
+
+/** Puts checks in the report the bot reads, at the path its config names. */
+function writeReport(config: Config, checks: TokenCheck[]): void {
+  writeTokenReport(`${ROOT}${config.health.tokenReport}`, checks);
 }
 
 function unknown(name: string): number {

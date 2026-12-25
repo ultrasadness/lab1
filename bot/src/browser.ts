@@ -131,12 +131,20 @@ const SESSION_TIMEOUT_MS = 90_000;
  * service writes one file, so a service slower than this is one in trouble.
  */
 const TAKEOVER_TIMEOUT_MS = 2_000;
+/** How long the health check may take: it answers from memory. */
+const HEALTH_TIMEOUT_MS = 10_000;
 
 export class BrowserService {
   #socketPath: string;
 
   constructor(options: { socketPath: string }) {
     this.#socketPath = options.socketPath;
+  }
+
+  /** Whether the service answers its health check (#70): it throws if it doesn't. */
+  async health(): Promise<void> {
+    const { status } = await this.#request('/health', undefined, HEALTH_TIMEOUT_MS);
+    if (status !== 200) throw new Error(`The browser service answered ${status} to its health check`);
   }
 
   /**
@@ -313,15 +321,16 @@ export class BrowserService {
     return { ok: false, error: { kind: error.kind, message: isString(error.message) ? error.message : 'no reason given', ...(check ? { check } : {}), ...host } };
   }
 
+  /** A POST of the payload, or a GET with none. */
   #request(path: string, payload: unknown, timeoutMs = READ_TIMEOUT_MS): Promise<{ status: number; body: unknown }> {
-    const data = JSON.stringify(payload);
+    const data = payload === undefined ? '' : JSON.stringify(payload);
     return new Promise((resolve, reject) => {
       const req = http.request(
         {
           socketPath: this.#socketPath,
-          method: 'POST',
+          method: payload === undefined ? 'GET' : 'POST',
           path,
-          headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) },
+          headers: payload === undefined ? {} : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) },
         },
         (res) => {
           let text = '';

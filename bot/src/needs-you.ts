@@ -51,6 +51,24 @@ export class NeedsYou {
     return { messageId };
   }
 
+  /** Posts a one-line reply under a card, mentioning the person, so it notifies them as an edit can't. */
+  async reply(messageId: string, line: string): Promise<{ messageId: string }> {
+    const reply: MessagePayload = {
+      flags: Flags.IS_COMPONENTS_V2,
+      components: [text(`<@${this.#personUserId}> ${line}`)],
+      allowed_mentions: { parse: [], users: [this.#personUserId] },
+      message_reference: { message_id: messageId, fail_if_not_exists: false },
+    };
+    const sent = await this.#discord.sendMessage(this.#channelId, reply);
+    this.#log('needs-you.replied', { messageId: sent.messageId, to: messageId });
+    return sent;
+  }
+
+  /** Deletes a message of the bot's in the channel, such as a reminder a later one replaces. */
+  async delete(messageId: string): Promise<void> {
+    await this.#discord.deleteMessage(this.#channelId, messageId);
+  }
+
   /** Rewrites a card in place, as `card` builds it; an edit notifies nobody. */
   async edit(messageId: string, card: MessagePayload): Promise<void> {
     await this.#discord.editMessage(this.#channelId, messageId, { ...card, flags: Flags.IS_COMPONENTS_V2, allowed_mentions: { parse: [] } });

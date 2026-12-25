@@ -177,10 +177,12 @@ test('a master password that no longer unlocks Bitwarden holds the Approval, wit
   assert.deepEqual(whereItShows(world, TOKENS.bitwardenMasterPassword), []);
   assert.deepEqual(whereItShows(world, TOKENS.bitwardenClientSecret), []);
 
-  // `ops/token bitwarden-master-password` replaces it, and its restart brings the new one.
+  // `ops/token bitwarden-master-password` replaces it, and its restart brings the new one. Until then the bot offers
+  // Bitwarden the refused one no more, so a restart alone would not (#70).
   world.bitwarden.masterPassword = TOKENS.bitwardenMasterPassword;
-  await world.restart();
-  assert.equal(world.bitwarden.items.length, 1);
+  world.clock.advanceTo(new Date(world.clock.now().getTime() + 60_000).toISOString());
+  await world.replaceToken('bitwarden-master-password', TOKENS.bitwardenMasterPassword);
+  await until(() => world.bitwarden.items.length === 1);
   assert.equal(world.bitwarden.calls.filter((call) => call.args[0] === 'login').length, 1, 'a login lasts across runs');
 });
 

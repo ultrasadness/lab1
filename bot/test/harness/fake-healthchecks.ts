@@ -11,12 +11,14 @@ export class FakeHealthchecks {
   #server: http.Server;
   #clock: Clock;
   #failures: ('refuse' | 'drop')[] = [];
+  /** Each check's uuid after `-uuid`, where it changed: undefined once the check is deleted. */
+  #uuids = new Map<string, string | undefined>();
 
   private constructor(clock: Clock) {
     this.#clock = clock;
     this.#server = http.createServer((req, res) => {
       // A ping URL is the check's own uuid. A ping answers "OK", and one to a uuid that names no check 404.
-      const match = (req.url ?? '').match(/^\/([a-z]+)-uuid$/);
+      const match = (req.url ?? '').match(/^\/([a-z]+)-uuid(\d*)$/);
       req.resume();
       const failure = this.#failures.shift();
       if (failure === 'drop') {
@@ -27,7 +29,7 @@ export class FakeHealthchecks {
         res.writeHead(503).end('service unavailable');
         return;
       }
-      if (!match) {
+      if (!match || (this.#uuids.has(match[1]!) ? this.#uuids.get(match[1]!) : '') !== match[2]) {
         res.writeHead(404).end('not found');
         return;
       }
@@ -45,6 +47,17 @@ export class FakeHealthchecks {
   /** The ping URL of the check named `check`, which ops/token places as `healthchecks-ping-<check>`. */
   pingUrl(check: string): string {
     return `http://127.0.0.1:${(this.#server.address() as AddressInfo).port}/${check}-uuid`;
+  }
+
+  /** The person deletes the check on healthchecks.io: a ping to its URL answers 404 from now on. */
+  deleteCheck(check: string): void {
+    this.#uuids.set(check, undefined);
+  }
+
+  /** The person makes the check again, which gets a new uuid. Returns its ping URL, for ops/token to place. */
+  newCheck(check: string): string {
+    this.#uuids.set(check, String(Date.now()));
+    return `${this.pingUrl(check)}${this.#uuids.get(check)!}`;
   }
 
   /** The next pings fail, in order: answered 503, or their connection dropped with no answer. */

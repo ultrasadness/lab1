@@ -264,6 +264,22 @@ export class FakeGmail {
     change(this.#messages.get(id) as unknown as Record<string, unknown>);
   }
 
+  /**
+   * The refresh token is revoked, as when the person removes the app's access from their Google account, and with it
+   * every access token it gave; a refresh then answers 400 `invalid_grant`. Google's docs say a revoked refresh token's
+   * access tokens go with it; the refusal is what the trial on #17 saw for a token Google doesn't know.
+   */
+  revokeRefreshToken(): void {
+    this.#refreshToken = `revoked-${this.#refreshToken}`;
+    this.#accessTokens.clear();
+  }
+
+  /** A fresh consent, as `ops/token gmail-refresh-token` gets one: the new refresh token, which Google now takes. */
+  consent(): string {
+    this.#refreshToken = `1//gmail-refresh-token-${this.refreshes.length + 1}-${Date.now()}`;
+    return this.#refreshToken;
+  }
+
   /** Every access token Google gave stops working, as when it is revoked. */
   revokeAccessTokens(): void {
     this.#accessTokens.clear();

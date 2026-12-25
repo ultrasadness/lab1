@@ -68,6 +68,7 @@ import { registrationStatus, stoppedLine } from '../registration/status.ts';
 import { PROFILE_PATH, walkthroughPrompt } from './prompt.ts';
 import { registrationFileOf } from './registration-file.ts';
 import { hasPasswordField, identityOf, plusTagOf, readWalkthrough, VALUE_CHARS, versionHash, type Prepared, type Walkthrough, type WalkthroughField } from './walkthrough.ts';
+import type { Waiting } from '../discord-returns.ts';
 
 /** How long a Walkthrough waits unanswered before it lapses (#11). */
 const LAPSE_MS = 14 * 24 * 60 * 60 * 1000;
@@ -523,6 +524,16 @@ export class Walkthroughs {
       await this.#resumed(v.productId, () => this.#showEnd(this.#store.walkthrough(v.productId, v.version)!));
     }
     this.#armLapse();
+  }
+
+  /** Each Walkthrough waiting for the person's answer, and when it lapses: for a return to Discord's card (#70). */
+  waiting(): Waiting[] {
+    return this.#store.openWalkthroughs().map((v) => ({
+      kind: 'walkthrough' as const,
+      product: v.walkthrough.product,
+      threadId: this.#store.product(v.productId)?.threadId ?? null,
+      at: new Date(Date.parse(v.preparedAt) + LAPSE_MS),
+    }));
   }
 
   /** Arms the lapse of the Walkthrough waiting longest, if one waits. */

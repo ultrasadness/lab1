@@ -65,7 +65,8 @@ test('after a 4-day outage the oldest missed date is dropped, named in one silen
   assert.deepEqual(titles(world), ['2026-10-12', '2026-10-13', '2026-10-14'].map((d) => TITLES[d]));
   const reads = world.productHunt.requests.filter((r) => r.kind === 'posts').map((r) => r.variables.postedAfter);
   assert.ok(!reads.includes('2026-10-11T07:00:00.000Z'), 'the dropped date is never read');
-  const lines = world.discord.textMessages(STATUS);
+  // The line about the bot's return to Discord aside (#70).
+  const lines = world.discord.textMessages(STATUS).filter((l) => l.content.startsWith('Miner:'));
   assert.deepEqual(
     lines.map((l) => l.content),
     ["Miner: dropped Sun Oct 11, outside the 3-day catch-up. Its list won't go out."],
@@ -76,7 +77,7 @@ test('after a 4-day outage the oldest missed date is dropped, named in one silen
   }
 
   await world.restart();
-  assert.equal(world.discord.textMessages(STATUS).length, 1, 'the drop is named once');
+  assert.equal(world.discord.textMessages(STATUS).filter((l) => l.content.startsWith('Miner:')).length, 1, 'the drop is named once');
 });
 
 const runsStarted = (world: World) => world.logs.filter((l) => l.event === 'run.started' && l.kind === 'miner-judging');

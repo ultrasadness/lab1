@@ -316,6 +316,47 @@ export interface ProviderDropout {
   backNotedAt: string | null;
 }
 
+/** A token found dead, from then until it works again (#70), with its one notice in `#needs-you`. */
+export interface DeadToken {
+  id: number;
+  /** The token's name in the credentials folder, or `provider:<name>` for a provider's own key, which new-api holds. */
+  name: string;
+  /** What refused it, with no value of it. */
+  why: string;
+  since: string;
+  cardIntended: boolean;
+  cardMessageId: string | null;
+  /** The Pacific date of the last morning reminder, and the reply it left under the notice. */
+  remindedOn: string | null;
+  reminderMessageId: string | null;
+  backAt: string | null;
+  /** When the notice shrank to one line after it worked again. */
+  shrunkAt: string | null;
+}
+
+/** A part of the Assistant down, from its first failed check until one passes again (#70). */
+export interface PartOutage {
+  id: number;
+  part: string;
+  /** What its latest failed check met. */
+  why: string;
+  since: string;
+  /** When `#status` heard it was down, once it had been for 10 minutes. */
+  notedAt: string | null;
+  backAt: string | null;
+  backNotedAt: string | null;
+}
+
+/** The bot back on Discord after more than 15 minutes off it (#70), and the message saying what waits on the person. */
+export interface DiscordReturn {
+  id: number;
+  /** The last time the bot was known to be on Discord before it. */
+  offSince: string;
+  returnedAt: string;
+  toldIntended: boolean;
+  messageId: string | null;
+}
+
 export interface RunRecord {
   id: string;
   kind: string;
@@ -1220,6 +1261,50 @@ ALTER TABLE products ADD COLUMN withdrawn_note TEXT;
 ALTER TABLE products ADD COLUMN put_back_tried TEXT;
 ALTER TABLE walkthroughs ADD COLUMN withdrawn_at TEXT;`,
   },
+  {
+    name: 'add each dead token and its notice, each part down and its #status lines, when the bot was last on Discord and each return to it, and each Tailscale key expiry warned of (#70)',
+    sql: `CREATE TABLE dead_tokens (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  why TEXT NOT NULL,
+  since TEXT NOT NULL,
+  card_intended INTEGER NOT NULL DEFAULT 0,
+  card_message_id TEXT,
+  reminded_on TEXT,
+  reminder_message_id TEXT,
+  back_at TEXT,
+  shrunk_at TEXT
+);
+CREATE UNIQUE INDEX dead_tokens_open ON dead_tokens(name) WHERE back_at IS NULL;
+CREATE TABLE part_outages (
+  id INTEGER PRIMARY KEY,
+  part TEXT NOT NULL,
+  why TEXT NOT NULL,
+  since TEXT NOT NULL,
+  noted_at TEXT,
+  back_at TEXT,
+  back_noted_at TEXT
+);
+CREATE UNIQUE INDEX part_outages_open ON part_outages(part) WHERE back_at IS NULL;
+CREATE TABLE discord_presence (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  on_at TEXT NOT NULL
+);
+CREATE TABLE discord_returns (
+  id INTEGER PRIMARY KEY,
+  off_since TEXT NOT NULL,
+  returned_at TEXT NOT NULL,
+  told_intended INTEGER NOT NULL DEFAULT 0,
+  message_id TEXT
+);
+CREATE TABLE tailscale_warnings (
+  machine TEXT NOT NULL,
+  key_expiry TEXT NOT NULL,
+  card_intended INTEGER NOT NULL DEFAULT 0,
+  card_message_id TEXT,
+  PRIMARY KEY (machine, key_expiry)
+);`,
+  },
 ];
 
 /** The latest schema, which a new store gets whole at the latest version. */
@@ -1714,6 +1799,47 @@ CREATE TABLE IF NOT EXISTS amended_walkthroughs (
   copy_message_id TEXT,
   PRIMARY KEY (product_id, version)
 );
+CREATE TABLE IF NOT EXISTS dead_tokens (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  why TEXT NOT NULL,
+  since TEXT NOT NULL,
+  card_intended INTEGER NOT NULL DEFAULT 0,
+  card_message_id TEXT,
+  reminded_on TEXT,
+  reminder_message_id TEXT,
+  back_at TEXT,
+  shrunk_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS dead_tokens_open ON dead_tokens(name) WHERE back_at IS NULL;
+CREATE TABLE IF NOT EXISTS part_outages (
+  id INTEGER PRIMARY KEY,
+  part TEXT NOT NULL,
+  why TEXT NOT NULL,
+  since TEXT NOT NULL,
+  noted_at TEXT,
+  back_at TEXT,
+  back_noted_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS part_outages_open ON part_outages(part) WHERE back_at IS NULL;
+CREATE TABLE IF NOT EXISTS discord_presence (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  on_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS discord_returns (
+  id INTEGER PRIMARY KEY,
+  off_since TEXT NOT NULL,
+  returned_at TEXT NOT NULL,
+  told_intended INTEGER NOT NULL DEFAULT 0,
+  message_id TEXT
+);
+CREATE TABLE IF NOT EXISTS tailscale_warnings (
+  machine TEXT NOT NULL,
+  key_expiry TEXT NOT NULL,
+  card_intended INTEGER NOT NULL DEFAULT 0,
+  card_message_id TEXT,
+  PRIMARY KEY (machine, key_expiry)
+);
 `;
 
 type Row = Record<string, SQLInputValue>;
@@ -1983,6 +2109,37 @@ const dossierTriesOf = (row: Row): DossierTries => ({
   waiting: Boolean(row.waiting),
 });
 
+const deadTokenOf = (row: Row): DeadToken => ({
+  id: Number(row.id),
+  name: String(row.name),
+  why: String(row.why),
+  since: String(row.since),
+  cardIntended: Boolean(row.card_intended),
+  cardMessageId: textOrNull(row.card_message_id),
+  remindedOn: textOrNull(row.reminded_on),
+  reminderMessageId: textOrNull(row.reminder_message_id),
+  backAt: textOrNull(row.back_at),
+  shrunkAt: textOrNull(row.shrunk_at),
+});
+
+const partOutageOf = (row: Row): PartOutage => ({
+  id: Number(row.id),
+  part: String(row.part),
+  why: String(row.why),
+  since: String(row.since),
+  notedAt: textOrNull(row.noted_at),
+  backAt: textOrNull(row.back_at),
+  backNotedAt: textOrNull(row.back_noted_at),
+});
+
+const discordReturnOf = (row: Row): DiscordReturn => ({
+  id: Number(row.id),
+  offSince: String(row.off_since),
+  returnedAt: String(row.returned_at),
+  toldIntended: Boolean(row.told_intended),
+  messageId: textOrNull(row.message_id),
+});
+
 const providerDropoutOf = (row: Row): ProviderDropout => ({
   id: Number(row.id),
   provider: String(row.provider),
@@ -2157,6 +2314,145 @@ export class Store {
   /** Writes the time, as each healthchecks.io ping does first, to show the store takes a write. Throws if it can't. */
   savePingWrite(at: string): void {
     this.#db.prepare('INSERT INTO ping_write (id, written_at) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET written_at = excluded.written_at').run(at);
+  }
+
+  // ---------- Dead tokens, parts down, and the bot's time on Discord (#70) ----------
+
+  /** The token's open dead mark, if it is dead now. */
+  deadToken(name: string): DeadToken | undefined {
+    const row = this.#db.prepare('SELECT * FROM dead_tokens WHERE name = ? AND back_at IS NULL').get(name);
+    return row ? deadTokenOf(row) : undefined;
+  }
+
+  /** The token's latest dead mark, open or not. */
+  lastDeadToken(name: string): DeadToken | undefined {
+    const row = this.#db.prepare('SELECT * FROM dead_tokens WHERE name = ? ORDER BY id DESC LIMIT 1').get(name);
+    return row ? deadTokenOf(row) : undefined;
+  }
+
+  /** Marks the token dead, unless it is already. Returns whether this marked it. */
+  saveDeadToken(name: string, why: string, since: string): boolean {
+    return this.#db.prepare('INSERT INTO dead_tokens (name, why, since) VALUES (?, ?, ?) ON CONFLICT (name) WHERE back_at IS NULL DO NOTHING').run(name, why, since).changes > 0;
+  }
+
+  /** Every token dead now, oldest first. */
+  openDeadTokens(): DeadToken[] {
+    return this.#db.prepare('SELECT * FROM dead_tokens WHERE back_at IS NULL ORDER BY id').all().map(deadTokenOf);
+  }
+
+  /** The dead marks whose notice is still to go, or to shrink once it works again, oldest first. */
+  untoldDeadTokens(): DeadToken[] {
+    return this.#db
+      .prepare('SELECT * FROM dead_tokens WHERE (back_at IS NULL AND card_intended = 0) OR (back_at IS NOT NULL AND card_message_id IS NOT NULL AND shrunk_at IS NULL) ORDER BY id')
+      .all()
+      .map(deadTokenOf);
+  }
+
+  /** Marks the notice as about to be sent, or as not sent after all. */
+  saveDeadTokenCardIntended(id: number, intended: boolean): void {
+    this.#db.prepare('UPDATE dead_tokens SET card_intended = ? WHERE id = ?').run(intended ? 1 : 0, id);
+  }
+
+  saveDeadTokenCard(id: number, messageId: string): void {
+    this.#db.prepare('UPDATE dead_tokens SET card_message_id = ? WHERE id = ?').run(messageId, id);
+  }
+
+  /** Keeps the day of the latest reminder, and the reply it left, if Discord took it. */
+  saveDeadTokenReminder(id: number, on: string, messageId: string | null): void {
+    this.#db.prepare('UPDATE dead_tokens SET reminded_on = ?, reminder_message_id = ? WHERE id = ?').run(on, messageId, id);
+  }
+
+  /** The token works again. Returns whether this ended its dead mark, which only an open one has. */
+  saveDeadTokenBack(id: number, at: string): boolean {
+    return this.#db.prepare('UPDATE dead_tokens SET back_at = ? WHERE id = ? AND back_at IS NULL').run(at, id).changes > 0;
+  }
+
+  saveDeadTokenShrunk(id: number, at: string): void {
+    this.#db.prepare('UPDATE dead_tokens SET shrunk_at = ? WHERE id = ?').run(at, id);
+  }
+
+  /** The part's open outage, if it is down now. */
+  partOutage(part: string): PartOutage | undefined {
+    const row = this.#db.prepare('SELECT * FROM part_outages WHERE part = ? AND back_at IS NULL').get(part);
+    return row ? partOutageOf(row) : undefined;
+  }
+
+  /** Records the part's first failed check, or what its latest one met while it is down. */
+  savePartDown(part: string, why: string, since: string): void {
+    this.#db
+      .prepare('INSERT INTO part_outages (part, why, since) VALUES (?, ?, ?) ON CONFLICT (part) WHERE back_at IS NULL DO UPDATE SET why = excluded.why')
+      .run(part, why, since);
+  }
+
+  /** Marks the line saying it is down as said, or as not said after all. */
+  savePartNoted(id: number, at: string | null): void {
+    this.#db.prepare('UPDATE part_outages SET noted_at = ? WHERE id = ?').run(at, id);
+  }
+
+  savePartBack(id: number, at: string): void {
+    this.#db.prepare('UPDATE part_outages SET back_at = ? WHERE id = ? AND back_at IS NULL').run(at, id);
+  }
+
+  /** Marks the line saying it's back as said, or as not said after all. */
+  savePartBackNoted(id: number, at: string | null): void {
+    this.#db.prepare('UPDATE part_outages SET back_noted_at = ? WHERE id = ?').run(at, id);
+  }
+
+  /** The outages whose down line was said and whose back line is still to say, oldest first. */
+  untoldPartsBack(): PartOutage[] {
+    return this.#db
+      .prepare('SELECT * FROM part_outages WHERE noted_at IS NOT NULL AND back_at IS NOT NULL AND back_noted_at IS NULL ORDER BY id')
+      .all()
+      .map(partOutageOf);
+  }
+
+  /** The last time the bot was known to be on Discord, if ever. */
+  discordOnAt(): string | undefined {
+    const row = this.#db.prepare('SELECT on_at FROM discord_presence WHERE id = 1').get();
+    return row ? String(row.on_at) : undefined;
+  }
+
+  saveDiscordOnAt(at: string): void {
+    this.#db.prepare('INSERT INTO discord_presence (id, on_at) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET on_at = excluded.on_at').run(at);
+  }
+
+  /** Records a login to Discord at `at`, and in the same write the return it is, from `offSince`, if it is one. */
+  saveDiscordLogin(at: string, offSince: string | undefined): void {
+    this.#transaction(() => {
+      if (offSince) this.#db.prepare('INSERT INTO discord_returns (off_since, returned_at) VALUES (?, ?)').run(offSince, at);
+      this.saveDiscordOnAt(at);
+    });
+  }
+
+  /** The latest return to Discord, if any. */
+  latestDiscordReturn(): DiscordReturn | undefined {
+    const row = this.#db.prepare('SELECT * FROM discord_returns ORDER BY id DESC LIMIT 1').get();
+    return row ? discordReturnOf(row) : undefined;
+  }
+
+  /** Marks the return's message as about to be sent, or as not sent after all. */
+  saveDiscordReturnIntended(id: number, intended: boolean): void {
+    this.#db.prepare('UPDATE discord_returns SET told_intended = ? WHERE id = ?').run(intended ? 1 : 0, id);
+  }
+
+  saveDiscordReturnMessage(id: number, messageId: string): void {
+    this.#db.prepare('UPDATE discord_returns SET message_id = ? WHERE id = ?').run(messageId, id);
+  }
+
+  /** Whether the card warning of this machine's key expiry went out, or is about to. */
+  tailscaleWarned(machine: string, keyExpiry: string): boolean {
+    return Boolean(this.#db.prepare('SELECT 1 FROM tailscale_warnings WHERE machine = ? AND key_expiry = ? AND card_intended = 1').get(machine, keyExpiry));
+  }
+
+  /** Marks the card warning of this machine's key expiry as about to be sent, or as not sent after all. */
+  saveTailscaleWarningIntended(machine: string, keyExpiry: string, intended: boolean): void {
+    this.#db
+      .prepare('INSERT INTO tailscale_warnings (machine, key_expiry, card_intended) VALUES (?, ?, ?) ON CONFLICT (machine, key_expiry) DO UPDATE SET card_intended = excluded.card_intended')
+      .run(machine, keyExpiry, intended ? 1 : 0);
+  }
+
+  saveTailscaleWarningCard(machine: string, keyExpiry: string, messageId: string): void {
+    this.#db.prepare('UPDATE tailscale_warnings SET card_message_id = ? WHERE machine = ? AND key_expiry = ?').run(messageId, machine, keyExpiry);
   }
 
   // ---------- The Miner dates the bot has taken on ----------

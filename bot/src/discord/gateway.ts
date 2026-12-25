@@ -54,8 +54,17 @@ export class DiscordGateway {
   #failures = 0;
   #stopped = false;
   #loggedIn = false;
+  #onLogin: () => void;
 
-  constructor(options: { rest: DiscordRest; token: string; log: Log; onInteraction: (interaction: Interaction) => void }) {
+  constructor(options: {
+    rest: DiscordRest;
+    token: string;
+    log: Log;
+    onInteraction: (interaction: Interaction) => void;
+    /** Called at each READY or RESUMED: the bot is on Discord again (#70). */
+    onLogin?: () => void;
+  }) {
+    this.#onLogin = options.onLogin ?? (() => {});
     this.#rest = options.rest;
     this.#token = options.token;
     this.#log = options.log;
@@ -141,11 +150,13 @@ export class DiscordGateway {
           this.#failures = 0;
           this.#loggedIn = true;
           this.#log('discord.connected', {});
+          this.#onLogin();
         }
         if (frame.t === 'RESUMED') {
           this.#failures = 0;
           this.#loggedIn = true;
           this.#log('discord.resumed', {});
+          this.#onLogin();
         }
         if (frame.t === 'INTERACTION_CREATE') this.#onInteraction(frame.d as Interaction);
         return;

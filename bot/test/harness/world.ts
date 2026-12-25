@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { Assistant, LogEntry } from '../../src/assistant.ts';
 import type { Config } from '../../src/config.ts';
 import type { Migration } from '../../src/store.ts';
+import { writeTokenReport, type TokenCheck } from '../../src/token-report.ts';
 import { botProcessesRunning, BotThread } from './bot-thread.ts';
 import { FakeBitwarden } from './fake-bitwarden.ts';
 import { FakeBrowser } from './fake-browser.ts';
@@ -18,6 +19,7 @@ import { FakeGmail } from './fake-gmail.ts';
 import { FakeHealthchecks } from './fake-healthchecks.ts';
 import { FakeModelProvider } from './fake-model.ts';
 import { FakeProductHunt } from './fake-product-hunt.ts';
+import { FakeTailscale } from './fake-tailscale.ts';
 import { pressesWithoutMark } from './presses.ts';
 
 export type { Config };
@@ -72,6 +74,8 @@ export interface World {
   /** GitHub, holding the person's Personal database repo. */
   git: FakeGitRemote;
   healthchecks: FakeHealthchecks;
+  /** The tailnet, as `tailscale status --json` prints it. */
+  tailscale: FakeTailscale;
   /** The Signup mailbox, as Google's token endpoint and the Gmail API serve it. */
   gmail: FakeGmail;
   /** Where the bot keeps its live store and raw inputs on the VM. */
@@ -90,6 +94,13 @@ export interface World {
   stepThrough(until: string, everyMinutes: number): Promise<void>;
   /** Stops the bot and starts it again on the same store, as after a restart. */
   restart(): Promise<void>;
+  /**
+   * What `sudo ops/token <name>` does once the new value passes its check: writes the token's file, adds that passed
+   * check to ops/token's report, and restarts the bot.
+   */
+  replaceToken(name: string, value: string): Promise<void>;
+  /** What `ops/token --check --daily` writes to its report: each token's check, at the clock's time. */
+  checkTokens(checks: Omit<TokenCheck, 'checkedAt'>[]): void;
   /**
    * Stops the bot, moves the clock to `until` while it is down, and starts it again on the same store, with the
    * config changed by `upgrade` if one is given, as `ops/upgrade` would.
@@ -179,6 +190,12 @@ export async function startWorld(options: {
   });
   if (options.gmail?.scopes) gmail.scopes = options.gmail.scopes;
   writeFileSync(join(credentials, 'healthchecks-ping-bot'), `${healthchecks.pingUrl('bot')}\n`);
+  writeFileSync(join(credentials, 'healthchecks-ping-miner'), `${healthchecks.pingUrl('miner')}\n`);
+  // ops/token's report sits in a folder of root's, which only ops/token writes.
+  const checks = join(dir, 'checks');
+  mkdirSync(checks);
+  const tokenReport = join(checks, 'tokens.json');
+  const tailscale = new FakeTailscale(join(dir, 'tailscale.json'));
 
   const config: Config = {
     dataDir,
@@ -231,6 +248,7 @@ export async function startWorld(options: {
     rules: { budgetTokens: 4000 },
     dossiers: { tries: 3, sharedHosts: { 'github.com': '^/([^/?#]+/[^/?#]+)', 'apps.apple.com': '/(id\\d+)', 'play.google.com': '[?&]id=([^&#]+)' } },
     rawInputs: { keepDays: 90 },
+    health: { morningAt: '08:00', tokenReport, tailscale: tailscale.command },
   };
 
   options.configure?.(config);
@@ -269,6 +287,7 @@ export async function startWorld(options: {
     model,
     git,
     healthchecks,
+    tailscale,
     gmail,
     dataDir,
     checkout: personalDatabase,
@@ -296,6 +315,17 @@ export async function startWorld(options: {
       await bot.stop();
       bot = await start();
       await bot.whenIdle();
+    },
+    async replaceToken(name, value) {
+      writeFileSync(join(credentials, name), value, { mode: 0o600 });
+      writeTokenReport(tokenReport, [{ name, state: 'works', why: 'ops/token placed it, once its check passed', checkedAt: clock.now().toISOString() }]);
+      await world.restart();
+    },
+    checkTokens(checked) {
+      writeTokenReport(
+        tokenReport,
+        checked.map((c) => ({ ...c, checkedAt: clock.now().toISOString() })),
+      );
     },
     async outage(until, upgrade) {
       await bot.stop();

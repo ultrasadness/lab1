@@ -248,6 +248,41 @@ test('a mail in Spam that plain code doesn\'t use is put to the person, saying i
   assert.match(registrationFile(world), /· verification mail came, in Spam, and you verify it in Gmail/);
 });
 
+test('a hand-off due while the bot is down waits until 2 hours after it is back on Discord, and the return’s card says when', async (t) => {
+  const world = await awaiting(t);
+  const DAY = 24 * 3600;
+  await world.advanceTo(after(DAY - 3600)); // 00:00 PDT Oct 13
+  await world.outage(after(DAY + 3600)); // back at 02:00 PDT, an hour past the hand-off
+  await until(() => world.logs.some((e) => e.event === 'discord.returned'));
+  await world.assistant.whenIdle();
+  assert.equal(standing(world), `${SUBMITTED} · awaiting verification`);
+  assert.match(lastCard(world).text, /^- Registration \*\*Codemind\*\* in <#\d+> waits for its verification mail: it is handed to you at 04:00 PT\.$/m);
+
+  await world.advanceTo(after(DAY + 3 * 3600 - 60));
+  assert.equal(standing(world), `${SUBMITTED} · awaiting verification`);
+  await world.advanceTo(after(DAY + 3 * 3600)); // 04:00 PDT
+  assert.equal(standing(world), `${SUBMITTED} · **handed off** · no verification mail yet`);
+});
+
+test('a hand-off due while the Gmail token is dead waits until 2 hours after ops/token replaces it (settled on #70)', async (t) => {
+  const world = await awaiting(t);
+  const DAY = 24 * 3600;
+  // The person removed the app's access an hour after the final press: no mail is read from then on.
+  await world.advanceTo(after(3600));
+  world.gmail.revokeRefreshToken();
+  await world.stepThrough(after(3600 + 180), 1);
+  assert.ok(world.logs.some((e) => e.event === 'token.dead'));
+
+  await world.advanceTo(after(DAY + 3600)); // an hour past the hand-off
+  assert.equal(standing(world), `${SUBMITTED} · awaiting verification`, 'its mail may sit unread');
+  await world.replaceToken('gmail-refresh-token', world.gmail.consent());
+  await world.advanceTo(after(DAY + 3 * 3600 - 60));
+  assert.equal(standing(world), `${SUBMITTED} · awaiting verification`);
+  await world.advanceTo(after(DAY + 3 * 3600));
+  await world.assistant.whenIdle();
+  assert.equal(standing(world), `${SUBMITTED} · **handed off** · no verification mail yet`);
+});
+
 test('with no mail 24 hours after the final press the Registration is handed off, never abandoned, and a mail at 25 hours moves it on to registered', async (t) => {
   const world = await awaiting(t);
   const DAY = 24 * 3600;
