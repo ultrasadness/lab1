@@ -229,7 +229,7 @@ export async function startWorld(options: {
       'correction-sorting': { wallClockMinutes: 5, turns: 6, tokens: 100_000 },
     },
     rules: { budgetTokens: 4000 },
-    dossiers: { tries: 3 },
+    dossiers: { tries: 3, sharedHosts: { 'github.com': '^/([^/?#]+/[^/?#]+)', 'apps.apple.com': '/(id\\d+)', 'play.google.com': '[?&]id=([^&#]+)' } },
     rawInputs: { keepDays: 90 },
   };
 

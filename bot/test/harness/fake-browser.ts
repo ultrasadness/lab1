@@ -322,6 +322,7 @@ export class FakeBrowser {
       return answer.error ? send(STATUS[answer.error.kind] ?? 409, answer) : send(200, answer);
     }
     if (req.method !== 'POST' || req.url !== '/read') return send(404, { error: { kind: 'not-found', message: `${req.method} ${req.url}` } });
+    await this.#paused.get(req.url)?.gate;
     const url = (JSON.parse(raw) as { url?: unknown }).url;
     if (typeof url !== 'string' || !/^https?:\/\//.test(url)) {
       return send(400, { error: { kind: 'bad-url', message: 'read takes an http or https URL with no username or password' } });
@@ -351,8 +352,8 @@ export class FakeBrowser {
   }
 
   /**
-   * Keeps every request to this path, such as `/plain-code/fingerprint`, from being answered until the function it
-   * returns is called; each is then answered as the session stands at that moment.
+   * Keeps every request to this path, such as `/plain-code/fingerprint` or `/read`, from being answered until the
+   * function it returns is called; each is then answered as the session or page stands at that moment.
    */
   pause(path: string): () => void {
     let release = () => {};

@@ -34,7 +34,11 @@ export type VersionCause =
   | { kind: 'prepared' }
   | { kind: 'edited'; field: string }
   | { kind: 'corrected'; text: string }
-  | { kind: 'prepared-again' };
+  | { kind: 'prepared-again' }
+  /** Prepared again from a fresh read once the person's Correction of its Dossier changed what it carries (#66). */
+  | { kind: 'dossier-corrected' }
+  /** Prepared from a fresh read for a Product whose earlier Walkthrough ended, once a new Dossier came (#66). */
+  | { kind: 'fresh'; after: 'launch' | 'put-back' };
 
 /**
  * Where the card stands: open; its buttons off while an Approve is done, waits for Bitwarden, or the Walkthrough is
@@ -46,6 +50,8 @@ export type CardState =
   | { kind: 'approving' }
   | { kind: 'waiting-for-bitwarden'; approvedAt: Date }
   | { kind: 'correcting' }
+  /** Its buttons off while the person's Correction of its Dossier is re-checked (#66). */
+  | { kind: 'dossier-correcting' }
   | { kind: 'lapsed' }
   | { kind: 'preparing-again' };
 
@@ -135,6 +141,8 @@ function stateNote(state: CardState): string | undefined {
       return `Approved ${pacificTime(state.approvedAt)}. Waiting for Bitwarden: the Registration starts once its new password is saved.`;
     case 'correcting':
       return 'Preparing it again after your Correction…';
+    case 'dossier-correcting':
+      return 'Re-checking its Dossier after your Correction; Approve is off until that ends…';
     case 'preparing-again':
       return 'Preparing it again from a fresh read of the signup page…';
     case 'lapsed':
@@ -206,6 +214,14 @@ function causeLine(v: VersionShown): string[] {
       return [`-# v${version}: prepared again from a fresh read, after v${version - 1} lapsed.`];
     case 'started-again':
       return [`-# v${version}: prepared from a fresh read, after you tapped Start again on the Registration.`];
+    case 'dossier-corrected':
+      return [`-# v${version}: prepared again from a fresh read, after your Correction of its Dossier changed what it carries.`];
+    case 'fresh':
+      return [
+        cause.after === 'launch'
+          ? `-# v${version}: prepared from a fresh read, after its Product launched again.`
+          : `-# v${version}: prepared from a fresh read, after your Correction put its Dossier back above the day's line.`,
+      ];
   }
 }
 
@@ -299,6 +315,14 @@ export const replacedLine = (w: Walkthrough, version: number, threadId: string) 
 
 export const preparedAgainLine = (w: Walkthrough, lapsed: number, version: number, threadId: string) =>
   `Lapsed v${lapsed} · prepared again as v${version} · **${productName(w)}** · <#${threadId}>`;
+
+/** The line a waiting card shrinks to once a Correction of its Launch's line withdraws its Dossier (#66). */
+export const dossierWithdrawnLine = (w: Walkthrough, version: number, threadId: string) =>
+  `Withdrawn: your Correction put **${productName(w)}** below the day's line · v${version} · <#${threadId}>`;
+
+/** The line a waiting card shrinks to once the person's Correction of its Dossier finds no Walkthrough can be offered. */
+export const noneAfterDossierLine = (w: Walkthrough, version: number, why: string, threadId: string) =>
+  `No Walkthrough after your Correction of its Dossier: ${escapeMarkdown(why)} · v${version} · **${productName(w)}** · <#${threadId}>`;
 
 export const withdrawnLine = (w: Walkthrough, version: number, why: string, threadId: string) =>
   `No Walkthrough after your Correction of v${version}: ${escapeMarkdown(why)} · **${productName(w)}** · <#${threadId}>`;

@@ -77,6 +77,11 @@ export function dayLabel(date: string): string {
   return `${weekday(date)} ${MONTHS[m - 1]} ${d}`;
 }
 
+/** `Oct 14`: the day of an instant, Pacific, as a Dossier's foot names an earlier read. */
+export function monthDay(instant: Date): string {
+  return dayLabel(pacificDate(instant)).split(' ').slice(1).join(' ');
+}
+
 /** `08:12 PT Wed Oct 14`, as the person reads an instant on Discord. */
 export function shortTime(instant: Date): string {
   return `${pacificTime(instant)} PT ${dayLabel(pacificDate(instant))}`;

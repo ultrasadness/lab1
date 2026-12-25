@@ -12,7 +12,7 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { Role } from './config.ts';
 import type { PageRead } from './browser.ts';
-import type { Dossier } from './dossier/dossier.ts';
+import type { Dossier, FromYouOffer } from './dossier/dossier.ts';
 import { errorText } from './log.ts';
 import type { DayLine } from './miner/day-line.ts';
 import type { JudgmentRecord } from './miner/judging.ts';
@@ -190,6 +190,60 @@ export interface Product {
   threadId: string | null;
   /** When a Correction put its Dossier below the day's line, closing its post; cleared if one puts it back. */
   withdrawnAt: string | null;
+  /**
+   * Why the Product is due a fresh Walkthrough, after its last one ended (#66): a re-Launch that earned it a new
+   * Dossier, or a Correction that put its Dossier back above the line. Cleared once one is prepared.
+   */
+  freshWalkthrough: 'launch' | 'put-back' | null;
+  /** What withdrew its Dossier, as `dossier.md` says it while it is withdrawn. */
+  withdrawnNote: string | null;
+  /** The withdrawal a put-back's rewrite was tried for, by its time, so a rewrite that fails isn't run again for it. */
+  putBackTried: string | null;
+}
+
+/**
+ * The person's Correction of a Dossier (#66): the version it was made on, the Walkthrough still waiting when it was
+ * sent, whose Approve it turned off, and what came of both.
+ */
+export interface DossierCorrection {
+  id: number;
+  productId: number;
+  version: number;
+  text: string;
+  submittedAt: string;
+  /** The Walkthrough version waiting on the person when it was sent, if one was. */
+  walkthroughVersion: number | null;
+  /** The Dossier version its rewrite made. */
+  redoneVersion: number | null;
+  /** Why the Dossier couldn't be written again; the version it corrected stands. */
+  unapplied: string | null;
+  /** What became of the Walkthrough that waited: the same, a new version of it, or none at all. */
+  walkthroughOutcome: 'unchanged' | 'new-version' | 'none' | 'left' | null;
+  /** What the Walkthrough's card says of it, or why there is none. */
+  walkthroughNote: string | null;
+  doneAt: string | null;
+}
+
+/**
+ * A re-Launch at or above its day's line of a Product that has a Dossier (#66): whether the Product had a
+ * Registration when it was filed, the Dossier version it was added in, how many Offers it brought, and its bump line.
+ */
+export interface Relaunch {
+  postId: string;
+  productId: number;
+  registered: boolean;
+  filedAt: string;
+  version: number | null;
+  newOffers: number | null;
+  /**
+   * Whether its day's list names it (#9, #11): one of a Product with a Registration only if it brings a new Offer, as
+   * settled before the list went out. Null until it is added.
+   */
+  listed: boolean | null;
+  bumpIntended: boolean;
+  bumpMessageId: string | null;
+  /** When its version's card, its bump line and `dossier.md` showed it. */
+  shownAt: string | null;
 }
 
 /**
@@ -339,8 +393,10 @@ export interface StoredWalkthrough {
   lapsedAt: string | null;
   /** When the person tapped Prepare again on it, lapsed. */
   againTappedAt: string | null;
-  /** When the card and the Dossier showed it dismissed or lapsed. */
+  /** When the card and the Dossier showed it dismissed, lapsed or withdrawn. */
   endShownAt: string | null;
+  /** When a Correction withdrew its Dossier while it waited, which ended it (#66). */
+  withdrawnAt: string | null;
 }
 
 /** Why a Product gets no Walkthrough: a wall nothing can get past (#10). */
@@ -1126,6 +1182,44 @@ CREATE TABLE walls_met (
     name: "add a Registration's Takeover, the person driving its session from their phone, and how it ended (#60)",
     sql: `ALTER TABLE registrations ADD COLUMN takeover TEXT;`,
   },
+  {
+    name: 'add Corrections of Dossiers, the Offers the person adds, the re-Launches added to a Dossier, a fresh Walkthrough a Product is due, and a Walkthrough a withdrawn Dossier ended (#66)',
+    sql: `CREATE TABLE dossier_corrections (
+  id INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products(id),
+  version INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  submitted_at TEXT NOT NULL,
+  walkthrough_version INTEGER,
+  redone_version INTEGER,
+  unapplied TEXT,
+  walkthrough_outcome TEXT,
+  walkthrough_note TEXT,
+  done_at TEXT
+);
+CREATE TABLE dossier_offers (
+  id INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products(id),
+  offer TEXT NOT NULL,
+  added_at TEXT NOT NULL
+);
+CREATE TABLE relaunches (
+  post_id TEXT PRIMARY KEY REFERENCES launches(post_id),
+  product_id INTEGER NOT NULL REFERENCES products(id),
+  registered INTEGER NOT NULL,
+  filed_at TEXT NOT NULL,
+  version INTEGER,
+  new_offers INTEGER,
+  listed INTEGER,
+  bump_intended INTEGER NOT NULL DEFAULT 0,
+  bump_message_id TEXT,
+  shown_at TEXT
+);
+ALTER TABLE products ADD COLUMN fresh_walkthrough TEXT;
+ALTER TABLE products ADD COLUMN withdrawn_note TEXT;
+ALTER TABLE products ADD COLUMN put_back_tried TEXT;
+ALTER TABLE walkthroughs ADD COLUMN withdrawn_at TEXT;`,
+  },
 ];
 
 /** The latest schema, which a new store gets whole at the latest version. */
@@ -1251,7 +1345,10 @@ CREATE TABLE IF NOT EXISTS products (
   created_at TEXT NOT NULL,
   post_intended INTEGER NOT NULL DEFAULT 0,
   thread_id TEXT,
-  withdrawn_at TEXT
+  withdrawn_at TEXT,
+  fresh_walkthrough TEXT,
+  withdrawn_note TEXT,
+  put_back_tried TEXT
 );
 CREATE TABLE IF NOT EXISTS product_launches (
   post_id TEXT PRIMARY KEY REFERENCES launches(post_id),
@@ -1277,6 +1374,37 @@ CREATE TABLE IF NOT EXISTS dossier_tries (
   unshown INTEGER NOT NULL DEFAULT 0,
   waiting INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS dossier_corrections (
+  id INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products(id),
+  version INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  submitted_at TEXT NOT NULL,
+  walkthrough_version INTEGER,
+  redone_version INTEGER,
+  unapplied TEXT,
+  walkthrough_outcome TEXT,
+  walkthrough_note TEXT,
+  done_at TEXT
+);
+CREATE TABLE IF NOT EXISTS dossier_offers (
+  id INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products(id),
+  offer TEXT NOT NULL,
+  added_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS relaunches (
+  post_id TEXT PRIMARY KEY REFERENCES launches(post_id),
+  product_id INTEGER NOT NULL REFERENCES products(id),
+  registered INTEGER NOT NULL,
+  filed_at TEXT NOT NULL,
+  version INTEGER,
+  new_offers INTEGER,
+  listed INTEGER,
+  bump_intended INTEGER NOT NULL DEFAULT 0,
+  bump_message_id TEXT,
+  shown_at TEXT
+);
 CREATE TABLE IF NOT EXISTS signup_tags (
   product_id INTEGER PRIMARY KEY REFERENCES products(id),
   tag TEXT NOT NULL UNIQUE
@@ -1299,6 +1427,7 @@ CREATE TABLE IF NOT EXISTS walkthroughs (
   lapsed_at TEXT,
   again_tapped_at TEXT,
   end_shown_at TEXT,
+  withdrawn_at TEXT,
   PRIMARY KEY (product_id, version)
 );
 CREATE TABLE IF NOT EXISTS no_walkthroughs (
@@ -1685,6 +1814,44 @@ const walkthroughOf = (row: Row): StoredWalkthrough => ({
   lapsedAt: textOrNull(row.lapsed_at),
   againTappedAt: textOrNull(row.again_tapped_at),
   endShownAt: textOrNull(row.end_shown_at),
+  withdrawnAt: textOrNull(row.withdrawn_at),
+});
+
+const dossierCorrectionOf = (row: Row): DossierCorrection => ({
+  id: Number(row.id),
+  productId: Number(row.product_id),
+  version: Number(row.version),
+  text: String(row.text),
+  submittedAt: String(row.submitted_at),
+  walkthroughVersion: row.walkthrough_version === null ? null : Number(row.walkthrough_version),
+  redoneVersion: row.redone_version === null ? null : Number(row.redone_version),
+  unapplied: textOrNull(row.unapplied),
+  walkthroughOutcome: textOrNull(row.walkthrough_outcome) as DossierCorrection['walkthroughOutcome'],
+  walkthroughNote: textOrNull(row.walkthrough_note),
+  doneAt: textOrNull(row.done_at),
+});
+
+const relaunchOf = (row: Row): Relaunch => ({
+  postId: String(row.post_id),
+  productId: Number(row.product_id),
+  registered: Boolean(row.registered),
+  filedAt: String(row.filed_at),
+  version: row.version === null ? null : Number(row.version),
+  newOffers: row.new_offers === null ? null : Number(row.new_offers),
+  listed: row.listed === null ? null : Boolean(row.listed),
+  bumpIntended: Boolean(row.bump_intended),
+  bumpMessageId: textOrNull(row.bump_message_id),
+  shownAt: textOrNull(row.shown_at),
+});
+
+const storedDossierOf = (row: Row): StoredDossier => ({
+  productId: Number(row.product_id),
+  version: Number(row.version),
+  dossier: JSON.parse(String(row.dossier)) as Dossier,
+  runId: String(row.run_id),
+  provider: String(row.provider),
+  model: textOrNull(row.model),
+  writtenAt: String(row.written_at),
 });
 
 const walkthroughCorrectionOf = (row: Row): WalkthroughCorrection => ({
@@ -1841,6 +2008,9 @@ const productOf = (row: Row): Product => ({
   postIntended: Boolean(row.post_intended),
   threadId: textOrNull(row.thread_id),
   withdrawnAt: textOrNull(row.withdrawn_at),
+  freshWalkthrough: textOrNull(row.fresh_walkthrough) as Product['freshWalkthrough'],
+  withdrawnNote: textOrNull(row.withdrawn_note),
+  putBackTried: textOrNull(row.put_back_tried),
 });
 
 /** A judgment, from a row of judgments or of a Correction that has one: both hold it in the same columns. */
@@ -2445,16 +2615,153 @@ export class Store {
   /** The Product's latest Dossier. */
   latestDossier(productId: number): StoredDossier | undefined {
     const row = this.#db.prepare('SELECT * FROM dossiers WHERE product_id = ? ORDER BY version DESC LIMIT 1').get(productId);
-    if (!row) return undefined;
-    return {
-      productId,
-      version: Number(row.version),
-      dossier: JSON.parse(String(row.dossier)) as Dossier,
-      runId: String(row.run_id),
-      provider: String(row.provider),
-      model: textOrNull(row.model),
-      writtenAt: String(row.written_at),
-    };
+    return row ? storedDossierOf(row) : undefined;
+  }
+
+  /** Every version of the Product's Dossier, oldest first. */
+  dossierVersions(productId: number): StoredDossier[] {
+    return this.#db.prepare('SELECT * FROM dossiers WHERE product_id = ? ORDER BY version').all(productId).map(storedDossierOf);
+  }
+
+  /**
+   * Keeps a new version of a Product's Dossier (#66), with what else the version settles, at once. The version must be
+   * the next one, so two writers can't both keep it. Its `dossier.md` is queued once it is shown.
+   */
+  saveDossierVersion(v: StoredDossier & { also?: () => void }): void {
+    this.#transaction(() => {
+      this.#db
+        .prepare('INSERT INTO dossiers (product_id, version, dossier, run_id, provider, model, written_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(v.productId, v.version, JSON.stringify(v.dossier), v.runId, v.provider, v.model, v.writtenAt);
+      v.also?.();
+    });
+  }
+
+  /** The Post ids of every Launch filed under the Product, oldest filed first. */
+  productLaunchIds(productId: number): string[] {
+    return this.#db
+      .prepare('SELECT post_id FROM product_launches WHERE product_id = ? ORDER BY added_at, post_id')
+      .all(productId)
+      .map((row) => String(row.post_id));
+  }
+
+  /** Marks the Product as due a fresh Walkthrough, saying why, or as not due one. */
+  saveProductFreshWalkthrough(id: number, why: Product['freshWalkthrough']): void {
+    this.#db.prepare('UPDATE products SET fresh_walkthrough = ? WHERE id = ?').run(why, id);
+  }
+
+  // ---------- Corrections of Dossiers, and the Offers the person adds ----------
+
+  saveDossierCorrection(c: { productId: number; version: number; text: string; submittedAt: string; walkthroughVersion: number | null }): number {
+    const result = this.#db
+      .prepare('INSERT INTO dossier_corrections (product_id, version, text, submitted_at, walkthrough_version) VALUES (?, ?, ?, ?, ?)')
+      .run(c.productId, c.version, c.text, c.submittedAt, c.walkthroughVersion);
+    return Number(result.lastInsertRowid);
+  }
+
+  dossierCorrection(id: number): DossierCorrection | undefined {
+    const row = this.#db.prepare('SELECT * FROM dossier_corrections WHERE id = ?').get(id);
+    return row ? dossierCorrectionOf(row) : undefined;
+  }
+
+  /** The Product's Dossier Corrections, oldest first. */
+  dossierCorrectionsOf(productId: number): DossierCorrection[] {
+    return this.#db.prepare('SELECT * FROM dossier_corrections WHERE product_id = ? ORDER BY id').all(productId).map(dossierCorrectionOf);
+  }
+
+  /** The Dossier Correction of the Product whose work isn't done, if one is under way. */
+  pendingDossierCorrection(productId: number): DossierCorrection | undefined {
+    const row = this.#db.prepare('SELECT * FROM dossier_corrections WHERE product_id = ? AND done_at IS NULL ORDER BY id LIMIT 1').get(productId);
+    return row ? dossierCorrectionOf(row) : undefined;
+  }
+
+  /** Every Dossier Correction whose work isn't done, oldest first. */
+  unfinishedDossierCorrections(): DossierCorrection[] {
+    return this.#db.prepare('SELECT * FROM dossier_corrections WHERE done_at IS NULL ORDER BY id').all().map(dossierCorrectionOf);
+  }
+
+  /** The Dossier Corrections done whose Dossier was written again, not yet sorted, oldest first. */
+  unsortedDossierCorrections(): DossierCorrection[] {
+    return this.#db
+      .prepare(
+        `SELECT * FROM dossier_corrections c
+         WHERE done_at IS NOT NULL AND redone_version IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM sorts WHERE sorts.correction = 'dossier:' || c.id AND sorts.shown_at IS NOT NULL)
+         ORDER BY id`,
+      )
+      .all()
+      .map(dossierCorrectionOf);
+  }
+
+  /** Records the Dossier version a Correction's rewrite made; part of keeping that version. */
+  saveDossierCorrectionRedone(id: number, version: number): void {
+    this.#db.prepare('UPDATE dossier_corrections SET redone_version = ? WHERE id = ?').run(version, id);
+  }
+
+  saveDossierCorrectionUnapplied(id: number, why: string): void {
+    this.#db.prepare('UPDATE dossier_corrections SET unapplied = ? WHERE id = ?').run(why, id);
+  }
+
+  /** Records what became of the Walkthrough that waited on a Dossier Correction, before it is shown. */
+  saveDossierCorrectionWalkthrough(id: number, outcome: NonNullable<DossierCorrection['walkthroughOutcome']>, note: string | null): void {
+    this.#db.prepare('UPDATE dossier_corrections SET walkthrough_outcome = ?, walkthrough_note = ? WHERE id = ?').run(outcome, note, id);
+  }
+
+  saveDossierCorrectionDone(id: number, at: string): void {
+    this.#db.prepare('UPDATE dossier_corrections SET done_at = ? WHERE id = ?').run(at, id);
+  }
+
+  saveFromYouOffer(productId: number, offer: FromYouOffer): void {
+    this.#db.prepare('INSERT INTO dossier_offers (product_id, offer, added_at) VALUES (?, ?, ?)').run(productId, JSON.stringify(offer), offer.addedAt);
+  }
+
+  /** The Offers the person added to the Product's Dossier, oldest first. */
+  fromYouOffers(productId: number): FromYouOffer[] {
+    return this.#db
+      .prepare('SELECT offer FROM dossier_offers WHERE product_id = ? ORDER BY id')
+      .all(productId)
+      .map((row) => JSON.parse(String(row.offer)) as FromYouOffer);
+  }
+
+  // ---------- Re-Launches added to a Dossier ----------
+
+  /** Files a re-Launch under its Product, to be added to the Product's Dossier (#66). */
+  saveRelaunch(r: { postId: string; productId: number; registered: boolean; at: string }): void {
+    this.#transaction(() => {
+      this.saveProductLaunch(r.postId, r.productId, r.at);
+      this.#db
+        .prepare('INSERT INTO relaunches (post_id, product_id, registered, filed_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING')
+        .run(r.postId, r.productId, r.registered ? 1 : 0, r.at);
+    });
+  }
+
+  relaunch(postId: string): Relaunch | undefined {
+    const row = this.#db.prepare('SELECT * FROM relaunches WHERE post_id = ?').get(postId);
+    return row ? relaunchOf(row) : undefined;
+  }
+
+  /**
+   * Records the Dossier version a re-Launch was added in, how many Offers it brought, and whether its day's list names
+   * it; part of keeping that version.
+   */
+  saveRelaunchAdded(postId: string, version: number, newOffers: number, listed: boolean): void {
+    this.#db.prepare('UPDATE relaunches SET version = ?, new_offers = ?, listed = ? WHERE post_id = ?').run(version, newOffers, listed ? 1 : 0, postId);
+  }
+
+  saveRelaunchBumpIntended(postId: string, intended: boolean): void {
+    this.#db.prepare('UPDATE relaunches SET bump_intended = ? WHERE post_id = ?').run(intended ? 1 : 0, postId);
+  }
+
+  saveRelaunchBump(postId: string, messageId: string): void {
+    this.#db.prepare('UPDATE relaunches SET bump_message_id = ? WHERE post_id = ?').run(messageId, postId);
+  }
+
+  saveRelaunchShown(postId: string, at: string): void {
+    this.#db.prepare('UPDATE relaunches SET shown_at = ? WHERE post_id = ?').run(at, postId);
+  }
+
+  /** The re-Launches added to a Dossier whose version, bump line and file aren't all shown yet, oldest first. */
+  unshownRelaunches(): Relaunch[] {
+    return this.#db.prepare('SELECT * FROM relaunches WHERE version IS NOT NULL AND shown_at IS NULL ORDER BY filed_at, post_id').all().map(relaunchOf);
   }
 
   /** Marks the Product's post as about to be created. */
@@ -2473,12 +2780,16 @@ export class Store {
     return row ? dossierTriesOf(row) : undefined;
   }
 
-  /** The Launches filed under no Product whose Dossier a try ended without. */
+  /**
+   * The Launches whose Dossier a try ended without: filed under no Product, or a re-Launch not yet added to its
+   * Product's Dossier (#66).
+   */
   unwrittenDossiers(): DossierTries[] {
     return this.#db
       .prepare(
         `SELECT * FROM dossier_tries
          WHERE NOT EXISTS (SELECT 1 FROM product_launches WHERE product_launches.post_id = dossier_tries.post_id)
+            OR EXISTS (SELECT 1 FROM relaunches WHERE relaunches.post_id = dossier_tries.post_id AND relaunches.version IS NULL)
          ORDER BY post_id`,
       )
       .all()
@@ -2545,9 +2856,28 @@ export class Store {
       .run(postId, why, at);
   }
 
-  /** Marks the Product's Dossier as withdrawn by a Correction, or as put back. */
-  saveProductWithdrawn(id: number, at: string | null): void {
-    this.#db.prepare('UPDATE products SET withdrawn_at = ? WHERE id = ?').run(at, id);
+  /**
+   * Marks the Product's Dossier as withdrawn by a Correction, saying what withdrew it, and ends the Walkthrough still
+   * waiting on the person with it (#66), at once.
+   */
+  saveProductWithdrawn(id: number, at: string, note: string): void {
+    this.#transaction(() => {
+      this.#db.prepare('UPDATE products SET withdrawn_at = ?, withdrawn_note = ? WHERE id = ?').run(at, note, id);
+      const latest = this.latestWalkthrough(id);
+      if (latest) this.saveWalkthroughWithdrawn(id, latest.version, at);
+    });
+  }
+
+  /** Marks the Product's Dossier as put back above the line, and as due a fresh Walkthrough if `fresh` says so, at once. */
+  saveProductPutBack(id: number, fresh: Product['freshWalkthrough'] = null): void {
+    this.#db
+      .prepare('UPDATE products SET withdrawn_at = NULL, withdrawn_note = NULL, fresh_walkthrough = COALESCE(?, fresh_walkthrough) WHERE id = ?')
+      .run(fresh, id);
+  }
+
+  /** Records that a put-back's rewrite was tried for the withdrawal made at `withdrawnAt`. */
+  saveProductPutBackTried(id: number, withdrawnAt: string): void {
+    this.#db.prepare('UPDATE products SET put_back_tried = ? WHERE id = ?').run(withdrawnAt, id);
   }
 
   // ---------- Walkthroughs, Approvals and Registrations ----------
@@ -2570,8 +2900,8 @@ export class Store {
   /**
    * The Products that wait on a Walkthrough being prepared: each open or waitlisted Product whose Dossier is posted and
    * not withdrawn, with no wall that rules one out, and either no Registration and no Walkthrough yet, or one the
-   * person tapped Prepare again on, or an *abandoned* Registration the person tapped Start again on with no newer
-   * Walkthrough yet, or whose later Walkthrough lapsed and got Prepare again.
+   * person tapped Prepare again on, or a fresh one due after a new Dossier (#66), or an *abandoned* Registration the
+   * person tapped Start again on with no newer Walkthrough yet, or whose later Walkthrough lapsed and got Prepare again.
    */
   productsDueWalkthrough(): Product[] {
     return this.#db
@@ -2587,8 +2917,9 @@ export class Store {
                       OR EXISTS (SELECT 1 FROM walkthroughs w WHERE w.product_id = products.id AND w.version > r.version
                                  AND w.again_tapped_at IS NOT NULL
                                  AND w.version = (SELECT MAX(version) FROM walkthroughs WHERE walkthroughs.product_id = products.id))))
-               ELSE COALESCE((SELECT again_tapped_at IS NOT NULL FROM walkthroughs WHERE walkthroughs.product_id = products.id
-                              ORDER BY version DESC LIMIT 1), 1)
+               ELSE products.fresh_walkthrough IS NOT NULL
+                    OR COALESCE((SELECT again_tapped_at IS NOT NULL FROM walkthroughs WHERE walkthroughs.product_id = products.id
+                                 ORDER BY version DESC LIMIT 1), 1)
                END
          ORDER BY products.id`,
       )
@@ -2635,6 +2966,8 @@ export class Store {
       if (w.correctionId !== undefined) {
         this.#db.prepare('UPDATE walkthrough_corrections SET redone_version = ? WHERE id = ?').run(version, w.correctionId);
       }
+      // A fresh Walkthrough is the one a Product was due.
+      if (w.cause.kind === 'fresh') this.#db.prepare('UPDATE products SET fresh_walkthrough = NULL WHERE id = ?').run(w.productId);
       return version;
     });
   }
@@ -2657,11 +2990,11 @@ export class Store {
     return row ? walkthroughOf(row) : undefined;
   }
 
-  /** Versions not yet shown, or dismissed or lapsed and not yet shown so, oldest first. */
+  /** Versions not yet shown, or dismissed, lapsed or withdrawn and not yet shown so, oldest first. */
   unshownWalkthroughs(): StoredWalkthrough[] {
     return this.#db
       .prepare(
-        `SELECT * FROM walkthroughs WHERE shown_at IS NULL OR ((dismissed_at IS NOT NULL OR lapsed_at IS NOT NULL) AND end_shown_at IS NULL)
+        `SELECT * FROM walkthroughs WHERE shown_at IS NULL OR ((dismissed_at IS NOT NULL OR lapsed_at IS NOT NULL OR withdrawn_at IS NOT NULL) AND end_shown_at IS NULL)
          ORDER BY prepared_at, product_id, version`,
       )
       .all()
@@ -2669,16 +3002,17 @@ export class Store {
   }
 
   /**
-   * The latest version of each Walkthrough still waiting on the person: not approved, dismissed or lapsed, not under a
-   * Correction, and of a Dossier not withdrawn. A version prepared after its Product's Registration was *abandoned*
-   * waits like any other.
+   * The latest version of each Walkthrough still waiting on the person: not approved, dismissed, lapsed or withdrawn,
+   * not under a Correction of it or of its Dossier, and of a Dossier not withdrawn. A version prepared after its
+   * Product's Registration was *abandoned* waits like any other.
    */
   openWalkthroughs(): StoredWalkthrough[] {
     return this.#db
       .prepare(
         `SELECT w.* FROM walkthroughs w
          WHERE w.version = (SELECT MAX(version) FROM walkthroughs WHERE product_id = w.product_id)
-           AND w.dismissed_at IS NULL AND w.lapsed_at IS NULL
+           AND w.dismissed_at IS NULL AND w.lapsed_at IS NULL AND w.withdrawn_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM dossier_corrections d WHERE d.product_id = w.product_id AND d.done_at IS NULL)
            AND NOT EXISTS (SELECT 1 FROM products p WHERE p.id = w.product_id AND p.withdrawn_at IS NOT NULL)
            AND NOT EXISTS (SELECT 1 FROM registrations r WHERE r.product_id = w.product_id AND (r.state != 'abandoned' OR r.version >= w.version))
            AND NOT EXISTS (SELECT 1 FROM no_walkthroughs n WHERE n.product_id = w.product_id)
@@ -2737,6 +3071,22 @@ export class Store {
            AND version = (SELECT MAX(version) FROM walkthroughs WHERE product_id = ?)`,
       )
       .run(at, productId, version, productId);
+    return Number(result.changes) > 0;
+  }
+
+  /**
+   * Records a version still waiting on the person as ended by its Dossier's withdrawal (#66): the latest, not approved,
+   * dismissed, lapsed or withdrawn already. Any other returns false.
+   */
+  saveWalkthroughWithdrawn(productId: number, version: number, at: string): boolean {
+    const result = this.#db
+      .prepare(
+        `UPDATE walkthroughs SET withdrawn_at = ?
+         WHERE product_id = ? AND version = ? AND dismissed_at IS NULL AND lapsed_at IS NULL AND withdrawn_at IS NULL
+           AND version = (SELECT MAX(version) FROM walkthroughs WHERE product_id = ?)
+           AND NOT EXISTS (SELECT 1 FROM registrations r WHERE r.product_id = ? AND (r.state != 'abandoned' OR r.version >= ?))`,
+      )
+      .run(at, productId, version, productId, productId, version);
     return Number(result.changes) > 0;
   }
 

@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { Field, Form, Link, PageRead } from '../browser.ts';
 import type { Offer } from '../dossier/dossier.ts';
-import { onRootDomain } from '../root-domain.ts';
+import { keyHost, onRootDomain } from '../root-domain.ts';
 
 /**
  * What fills a field: a name from the Profile, the Signup identity, the new password by reference, an Offer code, a
@@ -334,8 +334,8 @@ function termsLinks(links: Link[]): Link[] {
   return found;
 }
 
-/** Whether the signup host is off the Product's own root domain. */
-export const offDomain = (w: Pick<Walkthrough, 'signupHost' | 'rootDomain'>) => !onRootDomain(w.signupHost, w.rootDomain);
+/** Whether the signup host is off the Product's own root domain, or a shared host's, for a project there (#66). */
+export const offDomain = (w: Pick<Walkthrough, 'signupHost' | 'rootDomain'>) => !onRootDomain(w.signupHost, keyHost(w.rootDomain));
 
 /** A version's hash: what the person sees and approves, so two versions that show the same thing hash alike. */
 export function versionHash(w: Walkthrough): string {

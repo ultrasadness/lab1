@@ -2,7 +2,7 @@
 // if the landing page links to one, and the signup page it links to. Plain code picks the links from the landing
 // page's read; no model does, and nothing beyond these three is read.
 import type { Link, PageRead } from '../browser.ts';
-import { onRootDomain } from '../root-domain.ts';
+import { elsewhereOnSharedHost, onRootDomain, ownAddress, type SharedHosts } from '../root-domain.ts';
 
 const PRICING_TEXT = /\b(?:pricing|plans?|prices)\b/i;
 const PRICING_PATH = /\/(?:pricing|plans|prices)(?:[/.?#]|$)/i;
@@ -32,25 +32,35 @@ export const pathOf = (href: string) => parsed(href)?.pathname ?? '';
 
 const samePage = (a: string, b: string) => a.replace(/[#?].*$/, '').replace(/\/$/, '') === b.replace(/[#?].*$/, '').replace(/\/$/, '');
 
-/** The pricing page the landing page links to, on the Product's own domain, if it links to one. */
-export function pricingLink(landing: PageRead, rootDomain: string): string | undefined {
+/**
+ * The pricing page the landing page links to, on the Product's own domain, or under its project on a shared host, if
+ * it links to one.
+ */
+export function pricingLink(landing: PageRead, key: string, sharedHosts: SharedHosts): string | undefined {
   return landing.snapshot.links.find(
     (l) =>
       usable(l) &&
-      onRootDomain(hostOf(l.href), rootDomain) &&
+      ownAddress(l.href, key, sharedHosts) &&
       !samePage(l.href, landing.finalUrl) &&
       (PRICING_TEXT.test(l.text) || PRICING_PATH.test(pathOf(l.href))),
   )?.href;
 }
 
-/** The signup page the landing page links to, preferring one on the Product's own domain, if it links to one. */
-export function signupLink(landing: PageRead, rootDomain: string): string | undefined {
+/**
+ * The signup page the landing page links to, preferring one that is the Product's own, if it links to one. A shared
+ * host's page for another project, or for none, such as GitHub's own signup, is never the Product's.
+ */
+export function signupLink(landing: PageRead, key: string, sharedHosts: SharedHosts): string | undefined {
   const candidates = landing.snapshot.links.filter(
-    (l) => usable(l) && !onRootDomain(hostOf(l.href), 'producthunt.com') && !samePage(l.href, landing.finalUrl),
+    (l) =>
+      usable(l) &&
+      !onRootDomain(hostOf(l.href), 'producthunt.com') &&
+      !elsewhereOnSharedHost(l.href, key, sharedHosts) &&
+      !samePage(l.href, landing.finalUrl),
   );
   for (const way of SIGNUP) {
     const matching = candidates.filter((l) => way.pattern.test(way.in === 'path' ? pathOf(l.href) : l.text));
-    const found = matching.find((l) => onRootDomain(hostOf(l.href), rootDomain)) ?? matching[0];
+    const found = matching.find((l) => ownAddress(l.href, key, sharedHosts)) ?? matching[0];
     if (found) return found.href;
   }
   return undefined;

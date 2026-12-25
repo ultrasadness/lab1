@@ -5,8 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { EPHEMERAL } from './harness/fake-discord.ts';
-import { INTEREST_SCOPE, MINER_DAYS_FORUM, NEEDS_YOU, PERSON, PRODUCTS_FORUM, STATUS, TOKENS, startWorld } from './harness/world.ts';
+import { INTEREST_SCOPE, MINER_DAYS_FORUM, NEEDS_YOU, PRODUCTS_FORUM, STATUS, TOKENS, startWorld } from './harness/world.ts';
 import { fixtureDay, websiteOf } from './harness/fake-product-hunt.ts';
 import { said, type ScriptedDossier, type ScriptedOffer } from './harness/fake-model.ts';
 import { ACYCLIC, CODEMIND, serveProduct, XIRYN } from './harness/dossier-fixtures.ts';
@@ -70,16 +69,6 @@ test('an Open Product’s Dossier is posted silently as the first message of its
     ],
   );
   assert.deepEqual(world.discord.refused, []);
-
-  // Add Offer and Correct come in #66; until then the person is told so, and nothing changes.
-  await world.discord.connected();
-  for (const button of dossier!.buttons) {
-    const reply = await world.discord.tap({ userId: PERSON, customId: button.customId, channelId: post!.id, messageId: dossier!.id });
-    assert.ok((reply.data?.flags ?? 0) & EPHEMERAL);
-    assert.equal(reply.data?.content, "Correct and Add Offer aren't wired up yet. They arrive with Corrections to Dossiers.");
-  }
-  await world.assistant.whenIdle();
-  assert.deepEqual(world.discord.forumPosts(PRODUCTS_FORUM), posts);
 });
 
 test('a Dossier run is a registration-role run given the Launch, its Maker comments, the three pages and the Interest scope', async (t) => {
@@ -540,10 +529,58 @@ test('Products are keyed by root domain: a Launch of a Product that has a post g
   const [post, ...more] = world.discord.forumPosts(PRODUCTS_FORUM);
   assert.equal(post!.title, 'Codemind · Delegate coding. Get back code that works.');
   assert.deepEqual(more, [], 'one post per Product');
-  assert.equal(world.model.dossierRuns.length, 1);
+  assert.equal(world.model.dossierRuns.length, 2, 'the next day’s Launch is a re-Launch, added to that Dossier as v2 (#66)');
   const days = world.discord.forumPosts(MINER_DAYS_FORUM);
   assert.equal(days.length, 2);
   assert.match(days[1]!.messages[1]!.lines[0]!.text, new RegExp(`^\\*\\*\\[Xiryn\\].* · Dossier · fit 8 · .* → <#${post!.id}>$`));
+});
+
+test('on github.com each project is a Product of its own, keyed by owner and repository, and GitHub’s own pages aren’t read as its', async (t) => {
+  // Settled on #66: on a host the config lists, the part of the landing page's address that names the project keys
+  // the Product. On 2026-11-02 the live store had filed agent-beacon and beebranch under one Product, github.com (#85).
+  const world = await startWorld({ now: '2026-10-12T07:30:00Z' });
+  t.after(() => world.stop());
+  world.productHunt.addFeatured(fixtureDay('2026-10-12'), '2026-10-12T07:01:00Z');
+  world.productHunt.addFeatured(fixtureDay('2026-10-13'), '2026-10-13T07:01:00Z');
+  world.model.onlyDossiers([CODEMIND.postId, XIRYN.postId]);
+  const repo = (owner: string, name: string) => ({
+    url: `https://github.com/${owner}/${name}`,
+    title: `GitHub - ${owner}/${name}`,
+    text: `${name}: an agent tool. Install with one command.`,
+    links: [
+      { text: 'Pricing', href: 'https://github.com/pricing' },
+      { text: 'Sign up', href: 'https://github.com/signup' },
+      { text: 'Releases', href: `https://github.com/${owner}/${name}/releases` },
+    ],
+  });
+  world.browser.redirect(websiteOf(CODEMIND.postId), 'https://github.com/Kernel-Hunter/mudroom');
+  world.browser.page(repo('Kernel-Hunter', 'mudroom'));
+  world.browser.redirect(websiteOf(XIRYN.postId), 'https://github.com/Methamorphe/beebranch/');
+  world.browser.page({ ...repo('Methamorphe', 'beebranch'), url: 'https://github.com/Methamorphe/beebranch/' });
+  const fromTheRepo: ScriptedDossier = {
+    state: 'no-account',
+    register: { text: 'Nothing to register: one command installs it.', sources: ['landing-page'] },
+    whatItIs: { text: 'An agent tool on GitHub.', sources: ['launch', 'landing-page'] },
+    forYou: { text: 'Fits coding agents.', sources: ['interest-scope'] },
+    offers: [],
+    note: null,
+    rulesApplied: [],
+  };
+  world.model.dossier = () => fromTheRepo;
+
+  await world.advanceTo('2026-10-12T08:00:00Z');
+  await world.advanceTo('2026-10-13T08:00:00Z');
+
+  const posts = world.discord.forumPosts(PRODUCTS_FORUM);
+  assert.equal(posts.length, 2, 'two projects on github.com, two Products');
+  assert.equal(world.model.dossierRuns.length, 2);
+  for (const page of ['https://github.com/pricing', 'https://github.com/signup']) {
+    assert.ok(!world.browser.reads.includes(page), `${page} is GitHub's, not the project's`);
+  }
+  assert.ok(world.git.file('products/github.com/kernel-hunter/mudroom/dossier.md')!.includes('· `github.com/kernel-hunter/mudroom`'));
+  assert.ok(world.git.file('products/github.com/methamorphe/beebranch/dossier.md'));
+  assert.equal(world.git.file('products/github.com/dossier.md'), undefined);
+  assert.deepEqual(world.discord.refused, []);
 });
 
 test('a Product post Discord took while the bot never heard back is found again, never posted twice', async (t) => {

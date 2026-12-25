@@ -86,7 +86,12 @@
     "budgetTokens": 4000
   },
   "dossiers": {
-    "tries": 3
+    "tries": 3,
+    "sharedHosts": {
+      "github.com": "^/([^/?#]+/[^/?#]+)",
+      "apps.apple.com": "/(id\\d+)",
+      "play.google.com": "[?&]id=([^&#]+)"
+    }
   },
   "rawInputs": {
     "keepDays": 90

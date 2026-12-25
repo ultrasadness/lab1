@@ -8,7 +8,10 @@ import { renderDayFile, type DayFile, type DayFileLaunch } from './day-file.ts';
 import { renderDayPost, renderRetryNotice, type DayPostLaunch, type RenderedDayPost } from './day-post.ts';
 import { sortKey, sortNote } from '../rules/sorting.ts';
 
-// A re-Launch of a Product with a Registration is added to its Dossier, which arrives with #66; until then no Launch counts as one.
+// A re-Launch of a Product with a Registration doesn't count toward the Day's line (#9), but a Launch's Product is known
+// only once its landing page is read, and only the Launches at or above the line are read: so the line counts each one,
+// and it is added to its Dossier once found (settled by the person on #66; #118 takes it up once one below the line is
+// missed).
 export const reLaunchOfRegistered = (_launch: Launch) => false;
 
 export type DayLaunch = DayPostLaunch & DayFileLaunch;
@@ -79,12 +82,17 @@ export function dayPostOf(store: Store, date: string, label: ProviderLabel): Ren
     if (post) productPosts.set(l.postId, post);
   }
   const unwritten = new Map(store.unwrittenDossiers().map((t) => [t.postId, t.why]));
+  const addedTo = new Map<string, boolean>();
+  for (const l of launches) {
+    const relaunch = store.relaunch(l.postId);
+    if (relaunch?.registered && relaunch.listed !== null) addedTo.set(l.postId, relaunch.listed);
+  }
   // The day's own judgments: a Correction's run is one Launch judged again, on what the person wrote.
   const counts = Map.groupBy(store.judgmentsFor(date), (j) => j.provider);
   const judgedBy = [...counts]
     .map(([provider, judged]) => ({ provider: label(provider), launches: judged.length }))
     .sort((a, b) => b.launches - a.launches || a.provider.localeCompare(b.provider));
-  const { title, messages, launchesIn } = renderDayPost({ date, line: store.dayLine(date)!, launches, productPosts, unwritten, judgedBy });
+  const { title, messages, launchesIn } = renderDayPost({ date, line: store.dayLine(date)!, launches, productPosts, unwritten, judgedBy, addedTo });
   const notices = store.minerRetries(date).map((retry) => renderRetryNotice(retry));
   return {
     title,

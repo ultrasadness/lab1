@@ -1,13 +1,16 @@
 // A Dossier (#33): what the registration-role run records, and what plain code adds to it before rendering. Every
 // part of the record names its sources by key; plain code numbers the sources in a fixed order, so ¹ is always the
-// Launch, and links each one but the Interest scope.
+// Launch, and links each one but the Interest scope. A Dossier written again (#66), after a Correction, a re-Launch or
+// a Correction that put it back above the line, is a new version of the same Dossier, saying what made it; the
+// Product's latest Launch is cited as the new Launch, and a page that wouldn't load is the read kept from before.
 
 /** The sources a Dossier may cite, in the fixed order of their numbers. */
-export const SOURCE_KEYS = ['launch', 'maker-comment', 'landing-page', 'pricing-page', 'signup-page', 'interest-scope'] as const;
+export const SOURCE_KEYS = ['launch', 'new-launch', 'maker-comment', 'landing-page', 'pricing-page', 'signup-page', 'interest-scope'] as const;
 export type SourceKey = (typeof SOURCE_KEYS)[number];
 
 export const SOURCE_NAMES: Record<SourceKey, string> = {
   launch: 'Launch',
+  'new-launch': 'new Launch',
   'maker-comment': 'Maker comment',
   'landing-page': 'landing page',
   'pricing-page': 'pricing page',
@@ -16,7 +19,7 @@ export const SOURCE_NAMES: Record<SourceKey, string> = {
 };
 
 /** Offers come only from these (#19): never the signup page alone, nor the Interest scope. */
-const OFFER_SOURCES: ReadonlySet<SourceKey> = new Set(['launch', 'maker-comment', 'landing-page', 'pricing-page']);
+const OFFER_SOURCES: ReadonlySet<SourceKey> = new Set(['launch', 'new-launch', 'maker-comment', 'landing-page', 'pricing-page']);
 
 export type ProductState = 'open' | 'waitlisted' | 'no-account';
 
@@ -74,7 +77,36 @@ export interface Dossier {
    * itself when it links to none. Never shown: it may hold a token.
    */
   startUrl: string;
+  /**
+   * The pages this version gives as an earlier read, by when that read was made: one that wouldn't load when it was
+   * written again, or a signup page not read again once the Product has a Registration (#40 §1).
+   */
+  asRead?: Partial<Record<SourceKey, string>>;
+  /** What made this version, when it is not the first. */
+  change?: DossierChange;
 }
+
+/**
+ * What made a version after the first: the person's Correction of it, a re-Launch added to it, or a Correction of a
+ * day's line that put its Launch back above the line.
+ */
+export type DossierChange =
+  | { kind: 'corrected'; text: string; at: string }
+  | { kind: 'launch'; postId: string }
+  /** Put back above the line, ending the withdrawal made at `withdrawnAt`. */
+  | { kind: 'put-back'; postId: string; withdrawnAt: string };
+
+/** An Offer the person added with Add Offer (#19 §5), cited as from them, and kept across every version. */
+export interface FromYouOffer {
+  what: string;
+  code: string | null;
+  /** Its deadline or cap, as the person wrote it. */
+  limit: string | null;
+  addedAt: string;
+}
+
+/** The longest each part of an Offer from the person may be, as its pop-up takes them, and how many a Dossier takes. */
+export const FROM_YOU_LIMITS = { what: 120, code: 30, limit: 60, offers: 5 } as const;
 
 /** An Offer the Assistant can't take up itself: one that needs a card, or anything beyond a code, deadline or cap. */
 export const yoursToActOn = (offer: Offer) => offer.card === 'needed' || offer.condition !== null;
@@ -126,7 +158,7 @@ export function readDossier(record: unknown, given: ReadonlySet<SourceKey>): Rea
     if (card !== o.card) problems.push(`${name}.card must be needed, not needed or not stated.`);
     const cited = sources(o.sources, `${name}.sources`);
     if (!cited.some((k) => OFFER_SOURCES.has(k))) {
-      problems.push(`${name} must come from the Launch description, the Maker comment, the landing page or the pricing page.`);
+      problems.push(`${name} must come from the Launch description, ${given.has('new-launch') ? "the new Launch's, " : ''}the Maker comment, the landing page or the pricing page.`);
     }
     return {
       what: line(o.what, `${name}.what`, LIMITS.what) ?? '',

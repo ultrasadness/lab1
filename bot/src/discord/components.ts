@@ -179,6 +179,14 @@ export const silentLine = (content: string): PlainMessage => ({
 /** The same message as an edit. An edit keeps the message's flags and may send only IS_COMPONENTS_V2. */
 export const asEdit = (message: MessagePayload): MessagePayload => ({ ...message, flags: Flags.IS_COMPONENTS_V2 });
 
+/** A message's text as the person reads it: each text display's content, in order, one after another on its own lines. */
+export function textOf(components: Component[]): string {
+  return components
+    .flatMap((c): string[] => (c.type === 10 ? [c.content] : 'components' in c && c.components ? [textOf(c.components as Component[])] : []))
+    .filter(Boolean)
+    .join('\n');
+}
+
 /** What a message spends of Discord's limits. */
 export function measure(components: Component[]): { text: number; components: number } {
   let textLength = 0;

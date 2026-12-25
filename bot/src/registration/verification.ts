@@ -20,6 +20,7 @@
 // latest of those before the mail came. With none of them, its mail goes to the person. Mail that comes during a
 // Takeover is kept for its verification, until I submitted takes it or Continue lets it go to its mail run, and a
 // Takeover closed with neither button is handed off as one with no mail is, so a later mail moves it on.
+import { keyHost } from '../root-domain.ts';
 import { inMinutes, type Clock } from '../clock.ts';
 import type { BrowserService, Field, Snapshot } from '../browser.ts';
 import { button, ButtonStyle, cut, escapeMarkdown, text } from '../discord/components.ts';
@@ -326,7 +327,7 @@ export class Verifications {
 
   /** How plain code uses a mail holding a code or link, or why it is put to the person: every condition it fails, in order. */
   #decide(r: StoredRegistration, content: Exclude<MailContent, string>, delaySeconds: number): { way: VerificationWay; why: string | null } {
-    const root = this.#walkthrough(r).rootDomain.toLowerCase();
+    const root = keyHost(this.#walkthrough(r).rootDomain).toLowerCase();
     const why: string[] = [];
     // With no submit seen in the Takeover, and no final press before it, nothing anchors the window (#60).
     const unseen = this.#submits(r).length === 0;
@@ -407,7 +408,7 @@ export class Verifications {
     const session = r.sessionId;
     if (!session) return this.#putToPerson(productId, 'its browser session is closed');
     const w = this.#walkthrough(r);
-    const domains = [w.rootDomain, w.signupHost];
+    const domains = [keyHost(w.rootDomain), w.signupHost];
     let target: CodeTarget;
     let fingerprint: string;
     try {

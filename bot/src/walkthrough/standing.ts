@@ -60,5 +60,6 @@ function standingFrom(store: Store, product: Product, needsYouChannelId: string)
   if (!latest) return { tags: [], registerNote: null };
   if (latest.dismissedAt) return { tags: [], registerNote: 'Walkthrough dismissed.' };
   if (latest.lapsedAt && !latest.againTappedAt) return { tags: [], registerNote: 'Walkthrough lapsed, unanswered for 14 days.' };
+  if (latest.withdrawnAt) return { tags: [], registerNote: 'Walkthrough ended when the Dossier was withdrawn.' };
   return { tags: ['walkthrough'], registerNote: `Walkthrough in <#${needsYouChannelId}>.` };
 }

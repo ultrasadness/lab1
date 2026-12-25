@@ -18,17 +18,18 @@ each other matched mail with a mail run, giving each kind its treatment on Disco
 each wall, *stuck* fill run and failed page check, with its route: a Submit tap, a Handoff, or *abandoned* at once.
 #115 puts what a page newly asks for back to the person as an amended Walkthrough, whose Approval has that page filled
 again in the same session. #60 lets the person take a Registration's browser over from their phone, to get past a wall
-themselves.
+themselves. #66 lets the person correct a Dossier and add an Offer to it, and adds a re-Launch to its Product's
+Dossier.
 
 | Path | What it is |
 |---|---|
 | `bot/src/assistant.ts` | Starts every part and the schedule (the 01:00 PT catch-up, its 30-minute retries, the 06:00 PT late check); the background lane, which runs fill runs, then Corrections, then mail runs, then Walkthrough preparation, then the Miner, and the plain-code work that never waits in it, such as a Keep or an Approve; who may tap |
 | `bot/src/miner/` | Judging runs, the Day's line, the day post and `days/` file, the 3-date catch-up and Retry, and Corrections of a day's judgments with their sorting runs |
 | `bot/src/rules/` | Rules: each run's Rule files, its prompt's Rules section and the Rule budget; a Correction's sorting run; and the cards of proposed Rules and Interest scope changes, with Keep, Edit and Discard |
-| `bot/src/dossier/` | Dossiers: the pages each one reads, its run's prompt and record, its card within Discord's 4,000 characters, its Product's post, the Product's folder in the Personal database, and the tries at one that can't be written |
+| `bot/src/dossier/` | Dossiers: the pages each one reads, its run's prompt and record, its card within Discord's 4,000 characters, its Product's post, the Product's folder in the Personal database, and the tries at one that can't be written; a Dossier written again as a new version, after Correct, a re-Launch or a Correction that puts it back, and Add Offer |
 | `bot/src/walkthrough/` | Walkthroughs: the read of the signup page, its run's prompt and record, the card in `#needs-you` and its copy in the Product's post, Edit, Correct, Dismiss, the 14-day lapse and Prepare again, the Approval that starts the Registration, where the Product stands, and `registration.md` |
 | `bot/src/registration/` | Registrations after Approval: the wait for one of 5 sessions, a fill run per page and the fixed actions it acts through, plain code's page check and press under an *intended* mark, the outcome from "what happens on submit", the verification mail's code or link used by plain code or put to the person, the status message, and Stop, Correct and Start again; the cards in `#needs-you` of what waits on the person, the Submit tap, the amended Walkthrough, the Takeover, the Handoff card, the 24-hour close and the read 10 seconds after a final press |
-| `bot/src/browser.ts`, `bot/src/root-domain.ts` | The browser service's `read(url)`, `redirect(url)` and a Registration's session over its Unix socket, and the root domain a Product is keyed by |
+| `bot/src/browser.ts`, `bot/src/root-domain.ts` | The browser service's `read(url)`, `redirect(url)` and a Registration's session over its Unix socket, and a Product's key: its root domain, or the project on a shared host |
 | `bot/src/personal-database.ts` | The Personal database writer: one lock over fast-forward, write, commit and push, and the card when histories diverge (ADR 0012) |
 | `bot/src/status.ts` | Silent lines in the `#status` text channel |
 | `bot/src/needs-you.ts` | Cards in the `#needs-you` text channel, each mentioning the person |
@@ -251,7 +252,8 @@ load. Once a Correction's Launch is re-judged, a Miner-role run sorts the Correc
 it, and a Correction declined for a Hard limit says so on its Launch's line in the day post too. A Walkthrough's
 Correction, and the person's Edit of a value an amended Walkthrough proposed, which is a Correction too, are sorted the
 same way, by a registration-role run that loads the Walkthrough/Registration Rules, and their Product's
-`registration.md` says what came of each. A Correction of mail is sorted by a mail-role run that loads the mail
+`registration.md` says what came of each. A Dossier's Correction is sorted by a registration-role run that loads the
+Dossier Rules, and its Product's `dossier.md` says what came of it. A Correction of mail is sorted by a mail-role run that loads the mail
 Rules, and nothing of it goes to the Personal database. A proposed Rule, an amendment of a kept
 one or an Interest scope change goes to `#needs-you` as a purple card. Keep commits the Rule file or
 `profile/interest-scope.md` under the write lock, unless git changed what it replaces since the proposal, or a Rule
@@ -287,6 +289,43 @@ role ran out counts, since it spent. At the limit no more tries start, and one s
 names the Dossier and why its last try failed. A Dossier written on a later try is posted as any other, and its date's
 list then links it. Raising `dossiers.tries` through `ops/upgrade` lets the bot try such a Dossier again, however old,
 as after an outage that stopped Dossiers.
+
+A Product is keyed by the root domain its landing page is on, except on a host `dossiers.sharedHosts` lists, where one
+site holds many Products: github.com, apps.apple.com and play.google.com to start. There the pattern beside the host,
+tried on the address's path and query, names the project, as `github.com/<owner>/<repo>`, `apps.apple.com/id<digits>`
+or `play.google.com/<package>`, and a page on that host for another project, such as GitHub's own pricing page, is
+never read as the Product's (settled by the person on #66). A host that turns up holding many Products is added there.
+Products keyed by root domain before #66 keep their key, so the github.com Product filed in #85 stays as it is.
+
+A Launch at or above its day's line whose key already has a Dossier is a re-Launch, added to that Dossier (#33, #40).
+Its Product is known only once its landing page is read, and only those Launches' pages are read, so a re-Launch below
+the line stays an ordinary Skip, the Day's line counts a re-Launch of a Product with a Registration, and a new post
+lists no earlier Skipped Launch (settled by the person on #66; #118 takes these up once such a re-Launch is missed). The Dossier is written again as a new version from
+fresh reads of the landing and pricing pages, and of the signup page while the Product has no Registration or is
+waitlisted, given every Launch after the first and citing them as the new Launch. The card is replaced in place, a silent line in the
+post moves it to the top of the forum, and the post keeps its first tagline as its title. A re-Launch of a Product
+with a Registration gets nothing more, and its day's list names it, reading "added to its Dossier", only if it brought
+a new Offer: one with a code no earlier version had, or one with no code that gives what none did. One added only after
+its list went out keeps the line the list was posted with, so the list's messages keep their lines. One whose Walkthrough was dismissed, lapsed or withdrawn reopens a closed post, and a fresh Walkthrough
+goes to `#needs-you`, the old card left as it was. A rewrite that fails counts as a try at the re-Launch's Dossier, as
+above.
+
+**Correct** on a Dossier opens "What did it get wrong?", with its version, Offer count and Fit above the field. Its card
+then reads "re-checking after your Correction…" with both buttons off, and a Walkthrough still waiting has Approve off
+too. In the Corrections' turn of the background lane, a registration-role run writes the Dossier again from fresh reads,
+as above, with the Dossier as the person saw it and what they wrote, and the new version replaces the card with a line
+quoting them. The Fit stays the Miner's: only a Correction of the Launch's line changes it (settled by the person on
+#66). A run then prepares a Walkthrough that waited again, from a fresh read of its signup page and the new Dossier:
+a value the person set with Edit stays, and it comes back unchanged if what it carries is the same, and otherwise a new
+version replaces its card in place. A Correct pop-up sent once a newer version has come is refused. A
+signup page that won't load, or a run that records nothing, leaves it as it was, its card saying why. One approved is
+left as it is. A page that won't load is given as its earlier read, kept under
+`pages/`, and the foot names it, as `pricing page as read Oct 16`. **Add Offer** takes what an Offer gives, its code
+and its deadline or cap, and the Offer joins the list as **From you:** in every later version: at most 5, and only
+while the card still fits Discord with it. It is no Correction.
+A Correction of a Launch's line that withdraws its Dossier also ends a Walkthrough still waiting, whose card shrinks to
+say so, and `dossier.md` says what withdrew it, unless another Launch of the Product is at or above its own day's line.
+One that puts it back has it written again from fresh reads of all three pages, with a fresh Walkthrough.
 
 Walkthroughs come only while `walkthroughs.on` is `true`, changed like any setting through `ops/upgrade`. The go-live
 (#85) left them off until #56 let an Approval fill the form, and #109 turns them on, with `signupMailbox` set, for the
@@ -472,7 +511,7 @@ to *registered* the same way, and `registration.md` keeps the hand-off (settled 
 Approve on a Walkthrough with a password field first saves a new password in the Password vault, the *Registrations*
 collection of the person's Bitwarden organization (ADR 0004), with one item per Registration. The bot makes the
 password, 24 characters with every character class, and no model ever makes or sees it. The item is named after the
-Product, its website is the Product's root domain, and its username is the Signup identity's plus-address. The password
+Product, its website is the Product's root domain, or for a project on a shared host its address (#66), and its username is the Signup identity's plus-address. The password
 reaches only `bw`, on its stdin, and the live store, `registration.md` and the log hold only the item's id. The bot runs
 `bitwarden.command` once per operation, with `bw`'s data folder at `bitwarden/` in `dataDir` and the session key in
 memory only, so nothing listens, and it has no way to change or delete an item.
@@ -646,10 +685,14 @@ The bot logs one JSON line per event to stdout. A `run.finished` line carries th
 that served it, exact tokens and notional dollars, and for a capped run the cap it hit. A `miner.run-held` line names a run that waits on
 the Miner budget, with the date's spend, and a `miner.posted` line carries what the date spent in all. A
 `miner.judged` line names the model request whose reply held the judgment, with that request's exact tokens; one reply
-usually judges every Launch in its run. A `dossier.written` line names a Dossier's Product by its root domain, with
+usually judges every Launch in its run. A `dossier.written` line names a Dossier's Product by its key, as `rootDomain`, with
 the run, provider and model that wrote it. A `dossier.unwritten` line names a Launch whose try wrote no Dossier, with
 why and how many of its tries count, a `dossier.stopped` line one that reached the limit, and a `dossier.waiting` line
-one that waits for a provider, with why. A `provider.dropped-out` line names what dropped out, why and until when, and a
+one that waits for a provider, with why. A `dossier.re-launch` line names a Launch filed as a re-Launch of a Product,
+a `dossier.rewritten` line the new version a re-Launch or a put-back wrote, with the run, and a `dossier.corrected` line
+what a Dossier's Correction made. A `dossier.page-as-read` line names a page given as its earlier read, a
+`dossier.kept` line a Dossier another Launch kept from withdrawal, and a `walkthrough.rechecked` line whether a
+Walkthrough that waited on a Dossier's Correction changed. A `provider.dropped-out` line names what dropped out, why and until when, and a
 `provider.back` line what came back. A `forwarder.no-provider` line names a request no provider was left to serve, and a
 `forwarder.key-unread` line a 401 whose `GET /api/usage/token/` said nothing it could read. A `run.rules-loaded`
 line names the commit a run's Rules were read at, the Rules by name, and about how many tokens they take. A

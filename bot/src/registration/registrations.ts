@@ -32,6 +32,7 @@
 // the record changes. Everything a step needs is in the store, so a bot that stops picks up where it left off: a fill
 // run that died is run again on the same page, a press that was intended and never marked done counts as pressed, and a
 // session an outcome left open is closed.
+import { keyHost } from '../root-domain.ts';
 import { createHash } from 'node:crypto';
 import type { BrowserService, CheckFailure, Refusal, Snapshot } from '../browser.ts';
 import { inMinutes, type Clock } from '../clock.ts';
@@ -1913,7 +1914,7 @@ export async function settledSnapshot(browser: BrowserService, session: string, 
 const staleText = (was: number, now: number) => `Nothing was done: that was shown for Walkthrough v${was}, and v${now} is the one approved now. Use the status message as it stands.`;
 
 /** A Walkthrough's own domains, which its session opens with: the Product's root domain and the signup host. */
-const ownDomains = (w: Walkthrough) => [...new Set([w.rootDomain, w.signupHost].map((d) => d.toLowerCase()))];
+const ownDomains = (w: Walkthrough) => [...new Set([keyHost(w.rootDomain), w.signupHost].map((d) => d.toLowerCase()))];
 
 /** Whether a host is on one of a session's domains, as the browser service judges it. */
 const onDomains = (host: string, domains: string[]) => domains.some((d) => host === d || host.endsWith(`.${d}`));

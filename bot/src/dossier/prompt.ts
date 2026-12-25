@@ -1,6 +1,8 @@
 // A Dossier run's input (#19, #33): the Interest scope, the Launch with its Maker comment, and the pages plain code
 // read from the Product's site, each under the key the record cites it by. Outside text reaches the model only
-// fenced, and what plain code saw on a page, such as a bot check, is said in our own words beside it.
+// fenced, and what plain code saw on a page, such as a bot check, is said in our own words beside it. A run that
+// writes the Dossier again (#66) is given each of the Product's later Launches as the new Launch, any page that wouldn't load
+// as its earlier read, saying so, and for a Correction, the Dossier as the person saw it and what they wrote.
 import type { Form, PageRead } from '../browser.ts';
 import { fence } from '../fence.ts';
 import { dayLabel, fullTime } from '../pacific.ts';
@@ -10,10 +12,11 @@ import type { SourceKey } from './dossier.ts';
 /** How much of a page's text reaches the model. */
 const PAGE_TEXT_CHARS = 12_000;
 
-/** One page as plain code read it, and when. */
+/** One page as plain code read it, and when; for an earlier read given in place of one that wouldn't load, why. */
 export interface Read {
   page: PageRead;
   readAt: Date;
+  earlier?: string;
 }
 
 /** A page the Dossier wanted: read, or why not. */
@@ -28,6 +31,12 @@ export interface DossierInput {
   signup: PageInput;
   /** The sources the run may cite. */
   given: SourceKey[];
+  /** The Product's Launches after its first, oldest first (#66): all cited as the new Launch, #33's "later Launches". */
+  laterLaunches?: { launch: Launch; date: string }[];
+  /** The Maker comments the run is given, when not the Launch's own: the latest Launch's that has any. */
+  makerComments?: Launch['makerComments'];
+  /** For a Correction's run: the Dossier corrected, as its card showed it, and what the person wrote. */
+  correction?: { version: number; shown: string; text: string };
 }
 
 export function dossierPrompt(input: DossierInput): string {
@@ -49,14 +58,38 @@ export function dossierPrompt(input: DossierInput): string {
     'Description:',
     fence(launch.description || 'none'),
     '',
-    ...makerCommentsBlock(launch.makerComments),
+    ...(input.laterLaunches ?? []).flatMap((later) => [...newLaunchBlock(later), '']),
+    ...makerCommentsBlock(input.makerComments ?? launch.makerComments),
     '',
     ...pageBlock('Landing page', 'landing-page', input.landing),
     '',
     ...pageBlock('Pricing page', 'pricing-page', input.pricing),
     '',
     ...pageBlock('Signup page', 'signup-page', input.signup),
+    ...(input.correction
+      ? [
+          '',
+          `The person corrected Dossier v${input.correction.version}, as it was put to them:`,
+          fence(input.correction.shown),
+          'Their Correction, what they say it got wrong:',
+          fence(input.correction.text),
+          'Write the whole Dossier again with their Correction.',
+        ]
+      : []),
   ].join('\n');
+}
+
+/** One of the Product's later Launches, which a Dossier written again cites as the new Launch. */
+function newLaunchBlock({ launch, date }: { launch: Launch; date: string }): string[] {
+  return [
+    `New Launch · source new-launch · Post id ${launch.postId} · ${dayLabel(date)}`,
+    'Name:',
+    fence(launch.name),
+    'Tagline:',
+    fence(launch.tagline),
+    'Description:',
+    fence(launch.description || 'none'),
+  ];
 }
 
 /** Every Maker comment, each fenced on its own, under the one source key they share. */
@@ -68,14 +101,14 @@ function makerCommentsBlock(comments: Launch['makerComments']): string[] {
 
 function pageBlock(label: string, key: SourceKey, input: PageInput): string[] {
   if ('missing' in input) return [`${label}: ${input.missing}.`];
-  const { page, readAt } = input;
+  const { page, readAt, earlier } = input;
   const text = page.snapshot.text.length > PAGE_TEXT_CHARS ? `${page.snapshot.text.slice(0, PAGE_TEXT_CHARS)}…` : page.snapshot.text;
   const seen = [
     page.botCheck === null ? 'no bot check on load' : page.botCheck === 'unknown' ? 'a bot check on load' : `a ${page.botCheck} bot check on load`,
     page.paymentFields ? 'card fields' : 'no card fields',
   ];
   return [
-    `${label} · source ${key} · read ${fullTime(readAt)}`,
+    `${label} · source ${key} · read ${fullTime(readAt)}${earlier ? `, an earlier read: ${earlier}` : ''}`,
     'URL:',
     fence(page.snapshot.url),
     'Title:',

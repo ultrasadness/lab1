@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EPHEMERAL, popupOf, updateOf } from './harness/fake-discord.ts';
-import { MINER_DAYS_FORUM, PERSON, PRODUCTS_FORUM, TOKENS, startWorld } from './harness/world.ts';
+import { MINER_DAYS_FORUM, NEEDS_YOU, PERSON, PRODUCTS_FORUM, TOKENS, startWorld } from './harness/world.ts';
 import { fixtureDay, websiteOf } from './harness/fake-product-hunt.ts';
 import { opensJudgingRun, said } from './harness/fake-model.ts';
 import { CODEMIND, serveProduct } from './harness/dossier-fixtures.ts';
@@ -138,7 +138,7 @@ test('a Skip corrected to at or above the line becomes a Dossier with its Produc
   ]);
 });
 
-test('a Dossier corrected below the line is withdrawn: its post is closed as Skipped, and a later Correction puts it back', async (t) => {
+test('a Dossier corrected below the line is withdrawn: its post is closed as Skipped, its waiting Walkthrough ends, and a later Correction puts it back written again', async (t) => {
   const world = await dayPosted(t, [CODEMIND]);
   const [product] = world.discord.forumPosts(PRODUCTS_FORUM);
   const dossier = product!.messages[0]!;
@@ -170,6 +170,15 @@ test('a Dossier corrected below the line is withdrawn: its post is closed as Ski
     ].join('\n'),
   );
   assert.deepEqual(withdrawn!.messages[0]!.buttons, [], 'a withdrawn Dossier has nothing left to tap');
+  // Its Walkthrough, still waiting, ends with it (#66), and git says what withdrew the Dossier.
+  const [card] = world.discord.cards(NEEDS_YOU);
+  assert.equal(card!.text, `Withdrawn: your Correction put **Codemind** below the day's line · v1 · <#${product!.id}>`);
+  assert.deepEqual(card!.buttons, []);
+  assert.ok(
+    world.git
+      .file('products/codemindhq.dev/dossier.md')!
+      .includes("**Withdrawn:** your Correction put it below Mon Oct 12's line of 7: “I don't buy builds; I run my own agents.”"),
+  );
 
   const post = dayPost(world);
   assert.equal(post.title, 'Mon Oct 12 · 0 Dossiers · line 7');
@@ -191,10 +200,16 @@ test('a Dossier corrected below the line is withdrawn: its post is closed as Ski
   const [back, ...more] = world.discord.forumPosts(PRODUCTS_FORUM);
   assert.deepEqual(more, []);
   assert.equal(back!.closed, false);
-  assert.deepEqual(back!.tags, ['Walkthrough'], 'its Walkthrough still waits');
-  assert.equal(back!.messages[0]!.text, dossier.text, 'its Dossier is back as it was');
+  // Its Dossier is written again from fresh reads of its three pages (#40 §3), as v2, and a fresh Walkthrough follows.
+  assert.equal(world.model.dossierRuns.length, 2, 'the Dossier is written again');
+  assert.equal(back!.messages[0]!.text.split('\n')[1], '**Open** · fit 8 · Mon Oct 12 · 1 Offer', 'with the Launch’s new Fit');
   assert.deepEqual(back!.messages[0]!.buttons, dossier.buttons);
-  assert.equal(world.model.dossierRuns.length, 1, 'the Dossier isn’t written again');
+  assert.deepEqual(back!.tags, ['Walkthrough'], 'a fresh Walkthrough waits');
+  const [old, fresh] = world.discord.cards(NEEDS_YOU);
+  assert.equal(old!.text, card!.text, 'the old card stays as it was');
+  assert.ok(fresh!.text.startsWith(`<@${PERSON}> **Walkthrough v2 · Codemind**\n`), fresh!.text);
+  assert.ok(fresh!.text.endsWith("-# v2: prepared from a fresh read, after your Correction put its Dossier back above the day's line."), fresh!.text);
+  assert.ok(!world.git.file('products/codemindhq.dev/dossier.md')!.includes('**Withdrawn:**'));
   assert.equal(dayPost(world).title, 'Mon Oct 12 · 1 Dossier · line 7');
   assert.match(lineOf(world, 'Codemind').line.text, new RegExp(`· Dossier · fit 8 after your Correction · .* → <#${product!.id}>\\n-# was Skip · fit 5 · you wrote “Its free builds are worth having after all\\.”$`));
   assert.deepEqual(world.discord.refused, []);

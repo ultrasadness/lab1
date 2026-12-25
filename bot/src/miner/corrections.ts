@@ -272,7 +272,8 @@ export class Corrections {
     const line = this.#store.dayLine(date)!;
     const shown = this.#shown(date, postId);
     if (outcomeOf(shown, line.line) !== 'dossier') {
-      return this.#dossiers.withdraw(postId, (product) => renderWithdrawn({ title: product.title, date, line: line.line, launch: shown }));
+      const why = `your Correction put it below ${dayLabel(date)}'s line of ${line.line}: “${shown.correction?.text ?? ''}”`;
+      return this.#dossiers.withdraw(postId, (product) => renderWithdrawn({ title: product.title, date, line: line.line, launch: shown }), why);
     }
     return this.#dossiers.writeFor([{ launch: this.#store.launch(postId)!, date, fit: shown.fit, featuredCount: line.featuredCount }]);
   }

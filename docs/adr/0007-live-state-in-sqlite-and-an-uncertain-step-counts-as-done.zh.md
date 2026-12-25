@@ -16,7 +16,7 @@
 - **不确定的步骤算作已完成，并且从不自动重试。** 重启或超时之后，有 _intended_ 而没有 _done_，就意味着账号可能已经存在。按下就算已按下，Registration 进入等待验证。会告诉这个人哪里不确定。发送能读回结果：如果邮件线程里没有新的 `SENT` 消息，而且草稿仍是已批准的那封，那它就没有发出，可以再发。创建 vault item 也能读回：条目里有密码唯一的一份，机器人也需要它的 id；Password vault 能看出条目在不在，不在时才新建（[#54](https://github.com/ultrasadness/lab1/issues/54)）。结束时这个人没有说明什么都没提交的 Takeover，也算作已提交。[ADR 0006](./0006-registration-browser-in-its-own-container-driven-through-fixed-actions.zh.md) 的规则（浏览器服务重启后，最后一个按钮已被按下的 Registration 等待这个人在 Gmail 里点按）也出于同样的理解。
 - **不确定的按下由这个人的话来定，普通代码从不定。** 在 Takeover 中，**Continue** 表示没有创建账号，即使之前有一次被 Product 明显拒绝了的按下。这时 Registration 回到页面检查，下一次按下得到一个新的 _intended_ 标记。如果最后一次按下 10 秒后，同一个 URL 上仍显示同一个表单，普通代码只是告诉这个人，并附上 **Take over** 和 **Hand off**。状态不会自行改变。在 [Registration 遇到 Wall 时会怎样，处于边界的页内操作又归哪边？](https://github.com/ultrasadness/lab1/issues/10) 中决定。
 - **Approval 以条目和版本哈希为键**，在存储中唯一，并带有 Discord 用户 id、交互 id 和时间。对已批准版本的第二次点按什么也不做，对旧版本的点按会被拒绝。
-- **邮件和 Launch 按各自的键只处理一次**：台账按 Gmail 消息 ID，在存储的 `historyId` 前进之前写入；Launch 按 Product Hunt 的 Post id；Product 按根域名。
+- **邮件和 Launch 按各自的键只处理一次**：台账按 Gmail 消息 ID，在存储的 `historyId` 前进之前写入；Launch 按 Product Hunt 的 Post id；Product 按根域名，配置列为有许多 Product 的网站（比如 github.com）上则按落地页地址所指的项目（[#66](https://github.com/ultrasadness/lab1/issues/66)）。
 - **一封邮件的处置最多变动一次，而且只能从等待中的处置变动。** _Unmatched_、_held_（超出上限、quiet，或不在 Following 中）和 _not handled_（已停止或在等待）各自只能变动一次，变为最终处置，途径是 **From a Product…**、**Read it**，或者 **Retry** 或某条路线恢复。每次变动都新增一行，记下时间和原因，不覆盖任何东西。普通代码在邮件到达时设定扣留原因，之后从不复查，所以重新 Following 某个 Product 不会放出任何已扣留的邮件。在 [写规格之前还有什么要决定？](https://github.com/ultrasadness/lab1/issues/40) 中决定。
 - **如果存储丢失**，Assistant 从当前的 Gmail `historyId` 开始，把所有更早的邮件都当作已经看过。漏掉一封邮件比处理两次更安全。备份这个文件属于让 Assistant 持续运行的工作。
 - **为 Rule 用例保留 90 天的原始输入**以普通文件的形式放在存储旁边，由存储建立索引，不进 git。

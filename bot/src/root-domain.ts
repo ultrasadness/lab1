@@ -1,5 +1,6 @@
 // A Product's key (ADR 0007): the root domain of the site its Launch's website redirect leads to, as Product Hunt's
-// own six-month rule for re-Launches counts it. The root domain is the public suffix and the one label before it.
+// own six-month rule for re-Launches counts it, or on a shared host such as github.com, the project the address names
+// (#66). The root domain is the public suffix and the one label before it.
 // The Public Suffix List is long; this keeps the suffixes of more than one label that Product sites use. A suffix
 // missing here makes every site under it one Product, so a new one is added here when a Dossier shows one.
 
@@ -33,4 +34,67 @@ export function rootDomain(host: string): string {
 export const onRootDomain = (host: string, root: string) => {
   const h = host.toLowerCase().replace(/\.$/, '');
   return h === root || h.endsWith(`.${root}`);
+};
+
+/**
+ * The hosts where one site holds many Products, each named by part of its address (settled on #66): GitHub's
+ * repositories, the App Store's apps, Google Play's. Each maps to a pattern, tried on the address's path and query,
+ * whose one group names the project.
+ */
+export type SharedHosts = Readonly<Record<string, string>>;
+
+/**
+ * A Product's key, as its folder in the Personal database and its row in the store are named: the root domain of the
+ * site its landing page is on, or on a shared host, the host and the project the address names, such as
+ * `github.com/kernel-hunter/mudroom`. A shared host's address that names no project, such as GitHub's own pricing page,
+ * is keyed by its host. Undefined for an address with no host.
+ */
+export function productKey(url: string, sharedHosts: SharedHosts): string | undefined {
+  let address: URL;
+  try {
+    address = new URL(url);
+  } catch {
+    return undefined;
+  }
+  const host = address.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
+  if (!host) return undefined;
+  if (!Object.hasOwn(sharedHosts, host)) return rootDomain(host);
+  const project = new RegExp(sharedHosts[host]!).exec(`${address.pathname}${address.search}`)?.[1];
+  // The key names a folder in the Personal database, so each of its parts is a plain name: never empty, never `.` or
+  // `..`, whatever the address escapes.
+  const parts = (project ? decodeURIComponentOr(project) : '')
+    .toLowerCase()
+    .split('/')
+    .map((part) => part.replace(/[^a-z0-9._~-]+/g, '-'))
+    .filter((part) => part !== '' && !/^\.+$/.test(part));
+  return parts.length > 0 ? `${host}/${parts.join('/')}` : host;
+}
+
+/** The host part of a Product's key, which a Product keyed by its project on a shared host shares with others. */
+export const keyHost = (key: string) => key.split('/')[0]!;
+
+/** Whether an address is the Product's own: on its root domain, or for a project on a shared host, under that project. */
+export function ownAddress(url: string, key: string, sharedHosts: SharedHosts): boolean {
+  if (key.includes('/')) return productKey(url, sharedHosts) === key;
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return false;
+  }
+  return onRootDomain(host, key);
+}
+
+/** Whether an address is on a shared host but names a project other than this key's, or none. */
+export function elsewhereOnSharedHost(url: string, key: string, sharedHosts: SharedHosts): boolean {
+  const other = productKey(url, sharedHosts);
+  return other !== undefined && Object.hasOwn(sharedHosts, keyHost(other)) && other !== key;
+}
+
+const decodeURIComponentOr = (value: string) => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 };

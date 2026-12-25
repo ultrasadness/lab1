@@ -13,6 +13,10 @@
 //   Bitwarden is unavailable its Approval is held, the card saying so, with Stop, until the item is saved (ADR 0004).
 // An unanswered Walkthrough lapses after 14 days, with Prepare again. Every step is kept in the store before its work,
 // so a stop picks up where it left off.
+// The person's Correction of a waiting Walkthrough's Dossier (#66) turns its Approve off until the Dossier is re-checked;
+// the card then comes back unchanged, or as a new version on the same card when what it carries changed. A Correction
+// of its Launch's line that withdraws its Dossier ends it, the card shrinking to say so, and a Product whose
+// Walkthrough ended gets a fresh one once a re-Launch or such a Correction brings a new Dossier.
 // Filling the approved form is `registration/registrations.ts`'s (#56). It comes back here twice: Start again on an
 // abandoned Registration prepares a fresh Walkthrough, whose Approval starts the same Registration again; and Correct
 // on an approved Walkthrough prepares a new version once the Registration is stopped, or, after the final press, fixes
@@ -24,6 +28,7 @@ import type { Config } from '../config.ts';
 import { asEdit, cut, Flags, popup, text, type MessagePayload, type Popup } from '../discord/components.ts';
 import { refused, type DiscordRest } from '../discord/rest.ts';
 import type { Dossier } from '../dossier/dossier.ts';
+import type { Rechecked } from '../dossier/dossier-corrections.ts';
 import type { Dossiers } from '../dossier/dossiers.ts';
 import { fence } from '../fence.ts';
 import { errorText, type Log } from '../log.ts';
@@ -33,6 +38,7 @@ import { dayLabel, pacificDate, pacificTime } from '../pacific.ts';
 import type { PersonalDatabase } from '../personal-database.ts';
 import type { PiRunner } from '../pi-runs.ts';
 import type { RawInputs } from '../raw-inputs.ts';
+import { keyHost } from '../root-domain.ts';
 import type { Proposals } from '../rules/proposals.ts';
 import { runSort, unrecorded } from '../rules/sort-run.ts';
 import { decidedText, INTEREST_SCOPE_PATH, sortingPrompt, sortKey, type SortedItem } from '../rules/sorting.ts';
@@ -43,8 +49,10 @@ import {
   cardText,
   CHOICE_OPTIONS,
   dismissedLine,
+  dossierWithdrawnLine,
   editable,
   editId,
+  noneAfterDossierLine,
   preparedAgainLine,
   replacedLine,
   walkthroughAction,
@@ -164,8 +172,9 @@ export class Walkthroughs {
   async prepareDue(): Promise<boolean> {
     let left = false;
     for (const v of this.#store.unshownWalkthroughs()) {
-      // A Correction's version is shown by its Correction's work, and an Edit's at the start.
-      if (v.shownAt || v.cause.kind === 'corrected' || v.cause.kind === 'edited') continue;
+      // A Correction's version is shown by its Correction's work, as is one a Dossier Correction brought, and an
+      // Edit's at the start.
+      if (v.shownAt || v.cause.kind === 'corrected' || v.cause.kind === 'dossier-corrected' || v.cause.kind === 'edited') continue;
       try {
         await this.#showVersion(v);
       } catch (error) {
@@ -198,7 +207,7 @@ export class Walkthroughs {
     const readAt = this.#clock.now();
     const read = await this.#browser.read(dossier.startUrl);
     if (!read.ok) return { problem: `its signup page won't load (${read.error})` };
-    this.#rawInputs.keep('pages', product.rootDomain, JSON.stringify({ url: dossier.startUrl, readAt: readAt.toISOString(), page: read.page }));
+    this.#rawInputs.keep('pages', keyHost(product.rootDomain), JSON.stringify({ url: dossier.startUrl, readAt: readAt.toISOString(), page: read.page }));
     let prepared: Prepared;
     let runId: string | null = null;
     if (read.page.paymentFields) {
@@ -222,8 +231,15 @@ export class Walkthroughs {
       walkthrough,
       hash: versionHash(walkthrough),
       read: read.page,
-      // Prepare again on a lapsed version, Start again on an abandoned Registration, or the first preparation.
-      cause: previous?.againTappedAt ? { kind: 'prepared-again' } : this.#store.registration(product.id) ? { kind: 'started-again' } : { kind: 'prepared' },
+      // Prepare again on a lapsed version, Start again on an abandoned Registration, a fresh one after a new Dossier,
+      // or the first preparation.
+      cause: previous?.againTappedAt
+        ? { kind: 'prepared-again' }
+        : this.#store.registration(product.id)
+          ? { kind: 'started-again' }
+          : product.freshWalkthrough
+            ? { kind: 'fresh', after: product.freshWalkthrough }
+            : { kind: 'prepared' },
       runId,
       preparedAt: at,
     });
@@ -277,7 +293,8 @@ export class Walkthroughs {
   async #showVersion(v: StoredWalkthrough): Promise<void> {
     const product = this.#store.product(v.productId)!;
     const shown = this.#shown(v);
-    if (v.cause.kind === 'edited') {
+    const sameCard = v.cause.kind === 'edited' || v.cause.kind === 'dossier-corrected';
+    if (sameCard) {
       if (v.cardMessageId) await this.#needsYou.edit(v.cardMessageId, this.#cardPayload(v));
     } else if (!v.cardIntended) {
       const { heading, body, buttons } = walkthroughCard(shown, this.#cardState(v));
@@ -290,7 +307,8 @@ export class Walkthroughs {
         throw error;
       }
     }
-    const before = v.cause.kind === 'edited' ? undefined : this.#store.walkthrough(v.productId, v.version - 1);
+    // A fresh Walkthrough leaves the card of the one that ended as it was (#40 §3).
+    const before = sameCard || v.cause.kind === 'fresh' ? undefined : this.#store.walkthrough(v.productId, v.version - 1);
     if (before?.cardMessageId) {
       const line =
         v.cause.kind === 'prepared-again'
@@ -334,6 +352,7 @@ export class Walkthroughs {
     const product = this.#store.product(v.productId)!;
     if (v.cardMessageId) {
       if (v.dismissedAt) await this.#needsYou.shrink(v.cardMessageId, dismissedLine(v.walkthrough, v.version, product.threadId!));
+      else if (v.withdrawnAt) await this.#needsYou.shrink(v.cardMessageId, dossierWithdrawnLine(v.walkthrough, v.version, product.threadId!));
       else await this.#needsYou.edit(v.cardMessageId, this.#cardPayload(v));
     }
     await this.#dossiers.restand(v.productId);
@@ -479,7 +498,7 @@ export class Walkthroughs {
     }
     for (const v of this.#store.unshownWalkthroughs()) {
       if (!v.shownAt && v.cause.kind === 'edited') await this.#resumed(v.productId, () => this.#showVersion(v));
-      else if (v.shownAt && (v.dismissedAt || v.lapsedAt)) await this.#resumed(v.productId, () => this.#showEnd(v));
+      else if (v.shownAt && (v.dismissedAt || v.lapsedAt || v.withdrawnAt)) await this.#resumed(v.productId, () => this.#showEnd(v));
     }
     this.#armLapse();
   }
@@ -611,9 +630,12 @@ export class Walkthroughs {
     }
     const none = this.#store.noWalkthrough(productId);
     if (none) return { refused: `No Walkthrough is offered any more: ${none.why}.` };
-    // What becomes of a waiting Walkthrough when its Dossier is withdrawn is #66's; until then it can't be acted on.
+    // A withdrawal ends a Walkthrough still waiting (#66); one ended otherwise first has nothing to tap either.
     if (this.#store.product(productId)?.withdrawnAt) return { refused: 'Its Dossier was withdrawn after your Correction, so nothing on it can be done now.' };
     if (version < latest.version) return { stale: this.#staleAnswer(version, latest) };
+    // Approve is off from the moment the person's Correction of its Dossier is sent until the re-check ends (#40 §2).
+    if (this.#store.pendingDossierCorrection(productId)) return { refused: 'Its Dossier is being re-checked after your Correction; the card comes back once that ends.' };
+    if (latest.withdrawnAt) return { refused: 'Its Dossier was withdrawn after your Correction, so nothing on it can be done now.' };
     if (latest.dismissedAt) return { refused: 'It was dismissed.' };
     if (latest.lapsedAt && !again) return { refused: latest.againTappedAt ? 'It is being prepared again.' : 'It lapsed. Tap Prepare again for a fresh one.' };
     if (!latest.lapsedAt && again) return { refused: 'Only a lapsed Walkthrough is prepared again.' };
@@ -859,6 +881,127 @@ export class Walkthroughs {
     return amended ? amendedText(shownOf(this.#store, amended, 0, new Date(amended.preparedAt))) : cardText(this.#shown(this.#store.walkthrough(productId, version)!));
   }
 
+  // ---------- A Dossier corrected or withdrawn ----------
+
+  /** Draws the Product's latest Walkthrough card again as the store has it, such as with Approve off for a Dossier Correction. */
+  async redraw(productId: number): Promise<void> {
+    const latest = this.#store.latestWalkthrough(productId);
+    if (latest?.cardMessageId) await this.#needsYou.edit(latest.cardMessageId, this.#cardPayload(latest));
+  }
+
+  /**
+   * Checks a Walkthrough that waited on the person's Correction of its Dossier against the Dossier now written, and
+   * keeps what came of it, showing nothing (#40 §2). A version approved, dismissed, lapsed or withdrawn meanwhile is
+   * left as it is. Otherwise a registration-role run prepares it again from a fresh read of its signup page and the
+   * new Dossier: if what it carries (fields, host, walls, an Offer code, what happens on submit) is the same, it is
+   * unchanged, and if not, a new version of the same card is kept. A page that won't load, or a run that records
+   * nothing, leaves it as it was, saying why.
+   */
+  async recheck(productId: number, version: number, unapplied: string | null): Promise<{ outcome: Rechecked; note: string | null } | 'stopped'> {
+    const product = this.#store.product(productId)!;
+    const latest = this.#store.latestWalkthrough(productId)!;
+    // A version this check kept before a stop is what came of it.
+    if (latest.version > version && latest.cause.kind === 'dossier-corrected') return { outcome: 'new-version', note: null };
+    if (!this.#stillWaiting(this.#store.walkthrough(productId, version)!)) return { outcome: 'left', note: null };
+    if (unapplied) return { outcome: 'left', note: 'Your Correction of its Dossier couldn’t be applied, so the Walkthrough stands as it was.' };
+    const { dossier } = this.#store.latestDossier(productId)!;
+    const readAt = this.#clock.now();
+    const read = await this.#browser.read(dossier.startUrl);
+    if (!read.ok) return { outcome: 'left', note: `Dossier corrected · its signup page won’t load to check the Walkthrough again (${cut(read.error, 80)}), so it stands as it was.` };
+    this.#rawInputs.keep('pages', keyHost(product.rootDomain), JSON.stringify({ url: dossier.startUrl, readAt: readAt.toISOString(), page: read.page }));
+    let prepared: Prepared;
+    let runId: string | null = null;
+    if (read.page.paymentFields) {
+      prepared = { none: 'its signup page asks for card details' };
+    } else {
+      const ran = await this.#run(product, dossier, read.page, readAt);
+      if (ran === 'stopped') return 'stopped';
+      if ('problem' in ran) return { outcome: 'left', note: `Dossier corrected · the Walkthrough couldn’t be prepared again to check it (${cut(ran.problem, 80)}), so it stands as it was.` };
+      ({ prepared, runId } = ran);
+    }
+    // Read again with no await before the writes below: the card may have ended meanwhile.
+    const v = this.#store.walkthrough(productId, version)!;
+    if (!this.#stillWaiting(v)) return { outcome: 'left', note: null };
+    if ('none' in prepared) {
+      this.#store.saveNoWalkthrough(productId, prepared.none, this.#clock.now().toISOString());
+      this.#log('walkthrough.none', { productId, rootDomain: product.rootDomain, why: prepared.none, runId });
+      return { outcome: 'none', note: prepared.none };
+    }
+    // A value the person set with Edit stays theirs: the run never saw it.
+    const walkthrough = withEdits(prepared.walkthrough, this.#editsOf(v));
+    const changed = carried(walkthrough) !== carried(v.walkthrough);
+    this.#log('walkthrough.rechecked', { productId, version, changed, runId });
+    if (!changed) return { outcome: 'unchanged', note: 'Dossier corrected · Walkthrough unchanged' };
+    this.#store.saveWalkthrough({
+      productId,
+      walkthrough,
+      hash: versionHash(walkthrough),
+      read: read.page,
+      cause: { kind: 'dossier-corrected' },
+      runId,
+      preparedAt: this.#clock.now().toISOString(),
+      cardMessageId: v.cardMessageId,
+    });
+    return { outcome: 'new-version', note: null };
+  }
+
+  /**
+   * Shows what came of a Walkthrough that waited on a Dossier Correction, as `recheck` kept it: the card back with its
+   * note, the new version on it, or the card shrunk to say there is no Walkthrough. Showing it again shows the same.
+   */
+  async showRechecked(productId: number, version: number, outcome: Rechecked, note: string | null): Promise<void> {
+    const v = this.#store.walkthrough(productId, version)!;
+    const product = this.#store.product(productId)!;
+    switch (outcome) {
+      case 'unchanged':
+      case 'left':
+        if (note && v.cardMessageId && this.#stillWaiting(v)) await this.#needsYou.edit(v.cardMessageId, this.#cardPayload(v, { kind: 'open', note }));
+        break;
+      case 'new-version': {
+        const latest = this.#store.latestWalkthrough(productId)!;
+        if (!latest.shownAt) await this.#showVersion(latest);
+        break;
+      }
+      case 'none': {
+        if (v.cardMessageId) await this.#needsYou.shrink(v.cardMessageId, noneAfterDossierLine(v.walkthrough, version, note ?? '', product.threadId!));
+        if (!this.#store.noWalkthrough(productId)?.shownAt) await this.#showNone(productId);
+        break;
+      }
+    }
+  }
+
+  /** Arms the lapse of each Walkthrough waiting, such as one a Dossier Correction held, once it is done. */
+  armLapse(): void {
+    this.#armLapse();
+  }
+
+  /** The values the person set with Edit on the versions this one comes from, back to the one a run prepared, by label. */
+  #editsOf(v: StoredWalkthrough): Map<string, string | null> {
+    const edits = new Map<string, string | null>();
+    for (let at: StoredWalkthrough | undefined = v; at?.cause.kind === 'edited'; at = this.#store.walkthrough(v.productId, at.version - 1)) {
+      const label = at.cause.field;
+      if (!edits.has(label)) edits.set(label, v.walkthrough.fields.find((f) => f.label === label)?.value ?? null);
+    }
+    return edits;
+  }
+
+  /** Whether a version still waits on the person: the latest, not approved, ended, or ruled out by a wall. */
+  #stillWaiting(v: StoredWalkthrough): boolean {
+    const latest = this.#store.latestWalkthrough(v.productId)!;
+    const registration = this.#store.registration(v.productId);
+    const approved = registration && (registration.state !== 'abandoned' || registration.version >= v.version);
+    return latest.version === v.version && !approved && !v.dismissedAt && !v.lapsedAt && !v.withdrawnAt && !this.#store.noWalkthrough(v.productId);
+  }
+
+  /** Shows the end of the Walkthrough that its Dossier's withdrawal ended (#66): its card shrinks to say so. */
+  async withdraw(productId: number): Promise<void> {
+    const latest = this.#store.latestWalkthrough(productId);
+    if (!latest?.withdrawnAt || latest.endShownAt) return;
+    this.#log('walkthrough.withdrawn', { productId, version: latest.version });
+    await this.#showEnd(latest);
+    this.#armLapse();
+  }
+
   // ---------- Cards ----------
 
   #shown(v: StoredWalkthrough): VersionShown {
@@ -871,6 +1014,7 @@ export class Walkthroughs {
     if (registration?.state === 'held' && registration.version === v.version) return { kind: 'waiting-for-bitwarden', approvedAt: new Date(registration.approvedAt) };
     if (v.lapsedAt) return v.againTappedAt ? { kind: 'preparing-again' } : { kind: 'lapsed' };
     if (this.#underCorrection(v)) return { kind: 'correcting' };
+    if (this.#store.pendingDossierCorrection(v.productId)?.walkthroughVersion === v.version) return { kind: 'dossier-correcting' };
     const unapplied = this.#store
       .walkthroughCorrectionsOf(v.productId)
       .filter((c) => c.version === v.version && c.unapplied)
@@ -891,6 +1035,28 @@ export class Walkthroughs {
 
 /** The Edit pop-up's one field. */
 const EDIT_FIELD = 'value';
+
+/**
+ * A Walkthrough with the values the person set with Edit put back into the fields of the same label, where such a field
+ * can still take them: an Offer code typed by the person is theirs, and a choice keeps only one of its options.
+ */
+function withEdits(w: Walkthrough, edits: ReadonlyMap<string, string | null>): Walkthrough {
+  if (edits.size === 0) return w;
+  const fields = w.fields.map((f): WalkthroughField => {
+    if (!edits.has(f.label) || !editable(f)) return f;
+    const value = edits.get(f.label)!;
+    if (f.key === 'choice' && value !== null && !f.options!.includes(value)) return f;
+    const { offer: _, ...rest } = f;
+    return { ...rest, value };
+  });
+  return { ...w, fields };
+}
+
+/** What a Walkthrough carries that the person approves the doing of, apart from when it was read and the Rules it applied. */
+function carried(w: Walkthrough): string {
+  const { startUrl, signupHost, authVendor, formSeen, form, button, fields, fieldsLeftOut, terms, walls, onSubmit, termsBan, identity } = w;
+  return JSON.stringify({ startUrl, signupHost, authVendor, formSeen, form, button, fields, fieldsLeftOut, terms, walls, onSubmit, termsBan, identity });
+}
 
 /** How a Registration starts once nothing holds it: as a Handoff when its terms ban accounts made by a bot. */
 const startingState = (w: Walkthrough) => (w.termsBan ? ('handed-off' as const) : ('queued' as const));

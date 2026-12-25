@@ -2,6 +2,7 @@
 // Tokens never appear here: they are files in the credentials directory systemd hands the bot.
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import type { SharedHosts } from './root-domain.ts';
 
 /** The model roles brought up so far. Each maps to `role@provider` names in new-api. */
 export const ROLES = ['miner', 'registration', 'mail'] as const;
@@ -139,7 +140,14 @@ export interface Config {
    * How many tries at a Launch's Dossier may end without one before the bot stops trying (#100): a run that fails or
    * hits its cap, or a landing page that won't load. Each one not written is tried again at the Miner's next start.
    */
-  dossiers: { tries: number };
+  dossiers: {
+    tries: number;
+    /**
+     * The hosts where one site holds many Products (#66), each with the pattern, tried on an address's path and query,
+     * whose one group names the project: `{"github.com": "^/([^/?#]+/[^/?#]+)"}` keys a repository by owner and name.
+     */
+    sharedHosts: SharedHosts;
+  };
   /** The Rule budget (ADR 0002): about how many tokens the Rules loaded into one run may take, checked at each Keep. */
   rules: { budgetTokens: number };
   rawInputs: { keepDays: number };
@@ -211,6 +219,12 @@ export function checkConfig(config: Config): string[] {
   if (!(config.pi?.command?.length > 0)) problems.push('pi.command must name the command that starts a run');
   if (!(config.rules?.budgetTokens > 0)) problems.push('rules.budgetTokens must be above 0');
   if (!(Number.isInteger(config.dossiers?.tries) && config.dossiers.tries > 0)) problems.push('dossiers.tries must be a whole number above 0');
+  if (typeof config.dossiers?.sharedHosts !== 'object' || config.dossiers.sharedHosts === null) problems.push('dossiers.sharedHosts must map each shared host to its pattern');
+  for (const [host, pattern] of Object.entries<unknown>(config.dossiers?.sharedHosts ?? {})) {
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) || !onePattern(pattern)) {
+      problems.push(`dossiers.sharedHosts: ${host} needs to be a host, with a pattern of one group naming the project`);
+    }
+  }
   for (const kind of RUN_KINDS) {
     const caps = config.runCaps?.[kind];
     for (const cap of ['wallClockMinutes', 'turns', 'tokens'] as const) {
@@ -218,4 +232,14 @@ export function checkConfig(config: Config): string[] {
     }
   }
   return problems;
+}
+
+/** Whether a value is a pattern with exactly one group, which names a project on a shared host. */
+function onePattern(pattern: unknown): boolean {
+  if (typeof pattern !== 'string') return false;
+  try {
+    return new RegExp(`${pattern}|`).exec('')!.length === 2;
+  } catch {
+    return false;
+  }
 }

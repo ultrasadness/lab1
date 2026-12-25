@@ -43,6 +43,18 @@ export class RawInputs {
     });
   }
 
+  /** Every body still kept under `<source>/<item>/`, the latest first. */
+  all(source: string, item: string): string[] {
+    const folder = join(this.#dir, source, item);
+    if (!existsSync(folder)) return [];
+    return readdirSync(folder, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && keptAt(entry.name) !== undefined)
+      .map((entry) => entry.name)
+      .sort()
+      .reverse()
+      .map((name) => readFileSync(join(folder, name), 'utf8'));
+  }
+
   /** The latest body kept under `<source>/<item>/`, if one is still kept. */
   latest(source: string, item: string): string | undefined {
     const folder = join(this.#dir, source, item);

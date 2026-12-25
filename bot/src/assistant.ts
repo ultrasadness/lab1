@@ -8,6 +8,7 @@ import { checkConfig, ROLES, type Config, type Role } from './config.ts';
 import { Flags, text, type MessagePayload, type Popup } from './discord/components.ts';
 import { DiscordGateway, popupField, type Interaction } from './discord/gateway.ts';
 import { DiscordRest } from './discord/rest.ts';
+import { DossierCorrections, type Answered } from './dossier/dossier-corrections.ts';
 import { Dossiers } from './dossier/dossiers.ts';
 import { startForwarder } from './forwarder.ts';
 import { HealthPing, PING_MINUTES } from './health-ping.ts';
@@ -113,7 +114,9 @@ export async function startAssistant(options: {
     token: discordToken,
     log,
     onInteraction: (interaction) => {
-      plainWork(answer(interaction, { personUserId: config.discord.personUserId, discord, log, retry, corrections, correct, proposals, walkthroughs, registrations, mailReader, verifications, mailRuns }));
+      plainWork(
+        answer(interaction, { personUserId: config.discord.personUserId, discord, log, retry, corrections, correct, dossierCorrections, proposals, walkthroughs, registrations, mailReader, verifications, mailRuns }),
+      );
     },
   });
   // Plain-code work under way, which never queues in the lane: taps and pop-ups being answered, which may queue work or
@@ -186,6 +189,7 @@ export async function startAssistant(options: {
     rawInputs,
     status,
     walkthroughsDue: () => prepareWalkthroughs(),
+    walkthroughWithdrawn: (productId) => walkthroughs.withdraw(productId),
     clock,
     log,
   });
@@ -198,7 +202,13 @@ export async function startAssistant(options: {
     budgetTokens: config.rules.budgetTokens,
     showDecision: (key) => {
       const { kind, id } = correctionOf(key)!;
-      return kind === 'walkthrough' ? walkthroughs.showDecision(id) : kind === 'mail' ? mailRuns.showDecision(id) : corrections.showDecision(id);
+      return kind === 'walkthrough'
+        ? walkthroughs.showDecision(id)
+        : kind === 'mail'
+          ? mailRuns.showDecision(id)
+          : kind === 'dossier'
+            ? dossierCorrections.showDecision(id)
+            : corrections.showDecision(id);
     },
     clock,
     log,
@@ -211,6 +221,17 @@ export async function startAssistant(options: {
     dossiers,
     proposals,
     providerLabel,
+    clock,
+    log,
+  });
+  const dossierCorrections = new DossierCorrections({
+    store,
+    pi,
+    dossiers,
+    walkthroughs: () => walkthroughs,
+    personalDatabase,
+    proposals,
+    correctionsDue: () => correctDossiers(),
     clock,
     log,
   });
@@ -378,6 +399,19 @@ export async function startAssistant(options: {
       }
     });
   };
+  // Dossier Corrections go with the Miner's and the Walkthroughs', at each one sent, at every start, and every 30
+  // minutes while one is left, such as while the registration role has no provider.
+  let cancelDossierCorrectionsRetry = () => {};
+  const correctDossiers = () =>
+    lane.add('dossier corrections', 'correction', async () => {
+      cancelDossierCorrectionsRetry();
+      let left = true;
+      try {
+        left = await dossierCorrections.work();
+      } finally {
+        if (left && !stopped) cancelDossierCorrectionsRetry = inMinutes(clock, config.miner.retryMinutes, correctDossiers);
+      }
+    });
   let cancelWalkthroughCorrectionsRetry = () => {};
   const correctWalkthroughs = () =>
     lane.add('walkthrough corrections', 'correction', async () => {
@@ -445,6 +479,7 @@ export async function startAssistant(options: {
   lane.add('raw-inputs expiry', 'miner', async () => expire());
   catchUp();
   correct();
+  correctDossiers();
   correctWalkthroughs();
   correctMail();
   sortMail();
@@ -479,6 +514,7 @@ export async function startAssistant(options: {
         cancelRetry();
         cancelCorrectionsRetry();
         cancelWalkthroughsRetry();
+        cancelDossierCorrectionsRetry();
         cancelWalkthroughCorrectionsRetry();
         cancelFillRetry();
         cancelMailRetry();
@@ -592,6 +628,8 @@ async function answer(
     corrections: Corrections;
     /** Queues the work of the Corrections sent. */
     correct(): void;
+    /** Correct and Add Offer on Dossiers. */
+    dossierCorrections: DossierCorrections;
     /** Keep, Edit and Discard on the cards of proposals that Corrections' sorts made. */
     proposals: Proposals;
     /** Approve, Edit, Correct, Dismiss and Prepare again on Walkthroughs' cards. */
@@ -631,6 +669,23 @@ async function answer(
       } finally {
         // Queued once the answer is out, so the work's own edits of the day post come after it.
         options.correct();
+      }
+    }
+    const dossier: Answered | undefined =
+      interaction.type === 3
+        ? options.dossierCorrections.popup(customId)
+        : interaction.type === 5
+          ? await options.dossierCorrections.submit(customId, (field) => popupField(interaction, field))
+          : undefined;
+    if (dossier) {
+      if ('refused' in dossier) return await reply(dossier.refused);
+      if ('popup' in dossier) return await discord.respond(interaction.id, interaction.token, { type: 9, data: { ...dossier.popup } });
+      try {
+        return await discord.respond(interaction.id, interaction.token, { type: 7, data: { ...dossier.update } });
+      } finally {
+        // Done once the answer is out, so the work's own edits come after it, and done even if Discord didn't take
+        // the answer, since the Correction or Offer is kept already.
+        await dossier.work?.();
       }
     }
     const proposal =
@@ -692,9 +747,6 @@ async function answer(
     if (doneCard) {
       if ('refused' in doneCard) return await reply(doneCard.refused);
       return await discord.respond(interaction.id, interaction.token, { type: 7, data: { ...doneCard.update } });
-    }
-    if (customId.startsWith('correct:dossier:') || customId.startsWith('add-offer:dossier:')) {
-      return await reply("Correct and Add Offer aren't wired up yet. They arrive with Corrections to Dossiers.");
     }
     const retry = interaction.data?.custom_id?.match(/^retry:miner:(\d+)$/);
     if (retry) {

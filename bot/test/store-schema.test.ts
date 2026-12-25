@@ -116,13 +116,17 @@ test('a store newer than the code is refused, and left as it was', async (t) => 
   assert.deepEqual(readFileSync(join(dir, STORE)), before, 'not a byte of the store written');
 });
 
-// The tests below give the bot migrations of their own, after the baseline, to show how it runs them.
+// The tests below give the bot migrations of their own, after the baseline, to show how it runs them. Each store holds
+// the latest fixture's tables, whatever version it records, since the bot's start reads tables and columns later
+// migrations added, such as the Walkthroughs a Dossier's withdrawal ended (#66).
+const LATEST_TABLES = Math.max(...readdirSync(FIXTURES).map((file) => Number(file.replace(/\.sql$/, ''))));
+const tables = () => fixture(LATEST_TABLES);
 const NOTES = { name: 'add the notes table', sql: 'CREATE TABLE notes (id INTEGER PRIMARY KEY)' };
 const NOTE_TEXT = { name: 'give each note its text', sql: 'ALTER TABLE notes ADD COLUMN text TEXT' };
 
 test('a store with tables and no recorded version is the baseline, version 1, and runs the migrations after it', async (t) => {
   const dir = dataDir(t);
-  placeStore(dir, fixture(1), 0);
+  placeStore(dir, tables(), 0);
 
   await startOn(dir, [NOTES]);
   assert.equal(shapeOf(dir).version, 2);
@@ -132,13 +136,13 @@ test('a store with tables and no recorded version is the baseline, version 1, an
 test('an older store runs each migration after its version, in order', async (t) => {
   // Run the other way round, or the first one again, these fail: the second needs the table the first adds.
   const baseline = dataDir(t);
-  placeStore(baseline, fixture(1), 1);
+  placeStore(baseline, tables(), 1);
   await startOn(baseline, [NOTES, NOTE_TEXT]);
   assert.equal(shapeOf(baseline).version, 3);
   assert.deepEqual(columnsOf(baseline, 'notes'), ['id', 'text']);
 
   const atNotes = dataDir(t);
-  placeStore(atNotes, `${fixture(1)}\n${NOTES.sql};`, 2);
+  placeStore(atNotes, `${tables()}\n${NOTES.sql};`, 2);
   await startOn(atNotes, [NOTES, NOTE_TEXT]);
   assert.equal(shapeOf(atNotes).version, 3);
   assert.deepEqual(columnsOf(atNotes, 'notes'), ['id', 'text']);
@@ -146,7 +150,7 @@ test('an older store runs each migration after its version, in order', async (t)
 
 test('a migration that fails leaves the store at its previous version and the bot not started, naming the migration', async (t) => {
   const dir = dataDir(t);
-  placeStore(dir, fixture(1), 1);
+  placeStore(dir, tables(), 1);
   const tags = { name: 'add the tags table', sql: 'CREATE TABLE tags (id INTEGER PRIMARY KEY); INSERT INTO missing VALUES (1);' };
 
   await assert.rejects(startOn(dir, [NOTES, tags, NOTE_TEXT]), (error: Error) => {
@@ -170,14 +174,14 @@ test('a migration may rebuild a table that keys point at, and fails if it leaves
       ALTER TABLE miner_dates_new RENAME TO miner_dates;`,
   };
   const rebuilt = dataDir(t);
-  placeStore(rebuilt, `${fixture(1)}\n${rows}`, 1);
+  placeStore(rebuilt, `${tables()}\n${rows}`, 1);
   await startOn(rebuilt, [rebuild]);
   assert.equal(shapeOf(rebuilt).version, 2);
   assert.deepEqual(columnsOf(rebuilt, 'miner_dates'), ['date', 'featured_count', 'fetched_at', 'note']);
 
   const emptied = { name: 'empty the Miner dates', sql: `DROP TABLE miner_dates; CREATE TABLE miner_dates (${columns});` };
   const dangling = dataDir(t);
-  placeStore(dangling, `${fixture(1)}\n${rows}`, 1);
+  placeStore(dangling, `${tables()}\n${rows}`, 1);
   await assert.rejects(startOn(dangling, [emptied]), (error: Error) => {
     assert.match(error.message, /^The migration to schema version 2 \(empty the Miner dates\) failed, so the live store .* stays at version 1: it leaves a key of launches pointing at no row of miner_dates$/);
     return true;

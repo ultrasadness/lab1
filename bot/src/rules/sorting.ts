@@ -18,14 +18,14 @@ export const HARD_LIMITS = [
 ] as const;
 
 /** The kinds of item a Correction is made on. Each one's sorts are kept under its kind and id. */
-export type CorrectionKind = 'miner' | 'walkthrough' | 'mail';
+export type CorrectionKind = 'miner' | 'dossier' | 'walkthrough' | 'mail';
 
-/** A Correction's key, as its sort is kept under it: `miner:12`, `walkthrough:3` or `mail:4`. */
+/** A Correction's key, as its sort is kept under it: `miner:12`, `dossier:2`, `walkthrough:3` or `mail:4`. */
 export const sortKey = (kind: CorrectionKind, id: number) => `${kind}:${id}`;
 
 /** The kind and id a Correction's key names, or undefined if it names none. */
 export function correctionOf(key: string): { kind: CorrectionKind; id: number } | undefined {
-  const m = key.match(/^(miner|walkthrough|mail):(\d+)$/);
+  const m = key.match(/^(miner|dossier|walkthrough|mail):(\d+)$/);
   return m ? { kind: m[1] as CorrectionKind, id: Number(m[2]) } : undefined;
 }
 

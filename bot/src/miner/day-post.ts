@@ -112,10 +112,17 @@ export function renderDayPost(input: {
   productPosts: ReadonlyMap<string, string>;
   /** Why each Launch filed under no Product went without a Dossier at its latest try, by Post id. */
   unwritten: ReadonlyMap<string, string>;
+  /**
+   * Each re-Launch of a Product with a Registration added to its Dossier (#66), by Post id: whether the list names it,
+   * which it does only for one that brought a new Offer (#9). It reads "added to its Dossier".
+   */
+  addedTo?: ReadonlyMap<string, boolean>;
   /** The providers that made the day's judgments, most Launches first. */
   judgedBy: { provider: string; launches: number }[];
 }): RenderedDayPost {
-  const { date, line, launches, productPosts, unwritten, judgedBy } = input;
+  const { date, line, productPosts, unwritten, judgedBy } = input;
+  const addedTo = input.addedTo ?? new Map<string, boolean>();
+  const launches = input.launches.filter((l) => addedTo.get(l.postId) !== false);
   const dossierLaunches = launches.filter((l) => outcomeOf(l, line.line) === 'dossier').sort((a, b) => b.fit - a.fit || a.rank - b.rank);
   const dossiers = dossierLaunches.length;
   const dossierPosts = [...new Set(dossierLaunches.flatMap((l) => productPosts.get(l.postId) ?? []))];
@@ -166,7 +173,7 @@ export function renderDayPost(input: {
     // Correct is off while a line is re-judging.
     const lineOf = (l: DayPostLaunch, squeeze: Squeeze = SQUEEZES[0], post = productPosts.get(l.postId)) =>
       section(
-        lineText(l, line.line, post, squeeze),
+        lineText(l, line.line, post, squeeze, addedTo.has(l.postId)),
         button(correctId(l.postId), 'Correct', ButtonStyle.Secondary, l.correction?.state === 're-judging'),
       );
     // Parts split as the band was first posted, with a post for every Dossier, so a corrected line, or one whose
@@ -331,7 +338,7 @@ const head = (l: DayPostLaunch, line: number) => `${outcomeText(l, line)}${l.fir
  * A Launch's line, its reason followed by the Rules it applied, which a Correction ends with a note. A corrected line's
  * quote of the person, then its reason, keep only as much as the squeeze allows.
  */
-function lineText(l: DayPostLaunch, line: number, productPost: string | undefined, squeeze: Squeeze = SQUEEZES[0]): string {
+function lineText(l: DayPostLaunch, line: number, productPost: string | undefined, squeeze: Squeeze = SQUEEZES[0], added = false): string {
   const name = `**[${escapeMarkdown(l.name)}](${launchUrl(l.slug)})**`;
   const c = l.correction;
   const reason = c ? cut(escapeMarkdown(l.reason), squeeze.reason) : escapeMarkdown(l.reason);
@@ -339,7 +346,8 @@ function lineText(l: DayPostLaunch, line: number, productPost: string | undefine
   const rules = rulesNamed(l.rulesApplied.map(escapeMarkdown));
   if (c?.state === 're-judging') return `${name} · re-judging… · ${reason}${rules}\n-# you wrote ${quote}`;
   const dossier = outcomeOf(l, line) === 'dossier';
-  const text = `${name} · ${head(l, line)} · ${reason}${rules}${dossier && productPost ? ` → <#${productPost}>` : ''}`;
+  const judged = added && dossier && !l.first ? `added to its Dossier · fit ${l.fit}` : head(l, line);
+  const text = `${name} · ${judged} · ${reason}${rules}${dossier && productPost ? ` → <#${productPost}>` : ''}`;
   if (!c) return text;
   if (c.state === 'not re-judged') return `${text}\n-# Your Correction ${quote} couldn't be re-judged: ${c.why}. Correct to try again.`;
   const withdrawn = c.withdrawnPost ? ` · Dossier withdrawn <#${c.withdrawnPost}>` : '';
